@@ -2,7 +2,7 @@
 minimumReleaseAge = 86400
 # 明示許可した依存だけ lifecycle scripts を実行する。
 
-minimumReleaseAgeExcludes = ["@kagayoi/support-extension@1.0.12"]
+minimumReleaseAgeExcludes = ["@kagayoi/support-extension@1.0.13"]
 
 [run]
 # CLIのnode shebangもBunで実行する。

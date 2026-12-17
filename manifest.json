@@ -9,7 +9,8 @@
       "id": "review-for-md@1llum1n4t1s.github.io",
       "strict_min_version": "128.0",
       "data_collection_permissions": {
-        "required": ["personallyIdentifyingInfo", "authenticationInfo", "personalCommunications"]
+        "required": ["personallyIdentifyingInfo", "authenticationInfo", "personalCommunications"],
+        "optional": ["technicalAndInteraction"]
       }
     }
   },

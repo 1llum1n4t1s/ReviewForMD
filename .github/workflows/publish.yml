@@ -201,7 +201,7 @@ jobs:
           bun test ./scripts/New-AmoMetadata.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'AMO metadata tests failed' }
           # webstore/*.txt + package.json と scripts/New-AmoMetadata.mjs 内の公開メタデータを入力として
-          # amo-metadata.json（名前/概要/説明/カテゴリ/homepage/support_url/version.license）を生成。
+          # amo-metadata.json（名前/概要/カテゴリ/homepage/support_url/version.license）を生成。説明は Edictora が更新する。
           bun scripts/New-AmoMetadata.mjs
 
       - name: AMO へ署名 & 提出（listed）

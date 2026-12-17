@@ -1,7 +1,7 @@
 ============================================================
 Firefox AMO listing (en-US) / parsed by scripts/New-AmoMetadata.mjs
-  ■ Name / ■ Summary / ■ Description (everything after Description is merged into description)
-(Parsing stops at the "=== END ===" line, which also marks the end of Edictora's extraction range.)
+  ■ Name / ■ Summary are also sent by CI. The description (from ■ Description to "=== END ===")
+  is sent to AMO only by Edictora.
 ============================================================
 
 ■ Name

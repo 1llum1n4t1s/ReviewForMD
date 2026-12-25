@@ -93,20 +93,34 @@ jobs:
           UPLOAD_STEP: 'Chrome Web Store にアップロード（下書き）'
         run: |
           set -euo pipefail
-          # publish.yml の直近のアップロード成功 run を探し、同じ commit であることを確認する。
+          # publish.yml で最後に成功したアップロードを探し、同じ commit であることを確認する。
           # 別 commit のアップロードが後にあれば、Dashboard の下書きはそちらなので停止する。
+          # 古い run の再実行が後から成功することがあるため、run の並び順ではなくステップの完了時刻で比べ、全 attempt を見る。
           export UPLOAD_JOB=""
+          latest_at=''
           latest_run=''
           latest_sha=''
           latest_ref=''
+          unsettled_at=''
+          unsettled_run=''
           while IFS=$'\t' read -r run_id head_sha head_branch; do
-            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
-              --jq '[.jobs[] | select(env.UPLOAD_JOB == "" or .name == env.UPLOAD_JOB) | .steps[]? | select(.name == env.UPLOAD_STEP and .conclusion == "success")] | length')
-            if [ "$count" -gt 0 ]; then
+            uploaded_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" \
+              --jq '[.jobs[] | select(env.UPLOAD_JOB == "" or .name == env.UPLOAD_JOB) | .steps[]? | select(.name == env.UPLOAD_STEP and .conclusion == "success") | .completed_at] | max // ""')
+            # 失敗扱いのアップロードも、非同期処理が後から完了して下書きを置き換えることがある。別 commit の分は時刻を控える。
+            if [ "$head_sha" != "$GITHUB_SHA" ]; then
+              failed_at=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?filter=all&per_page=100" \
+                --jq '[.jobs[] | select(env.UPLOAD_JOB == "" or .name == env.UPLOAD_JOB) | .steps[]? | select(.name == env.UPLOAD_STEP and .completed_at != null and .conclusion != "success" and .conclusion != "skipped") | .completed_at] | max // ""')
+              if [[ -n "$failed_at" && "$failed_at" > "$unsettled_at" ]]; then
+                unsettled_at="$failed_at"
+                unsettled_run="$run_id"
+              fi
+            fi
+            # 時刻は UTC の ISO 8601 で桁が揃うため、文字列のまま比べられる。
+            if [[ -n "$uploaded_at" && "$uploaded_at" > "$latest_at" ]]; then
+              latest_at="$uploaded_at"
               latest_run="$run_id"
               latest_sha="$head_sha"
               latest_ref="$head_branch"
-              break
             fi
           done < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/runs?per_page=30" --jq '.workflow_runs[] | [.id, .head_sha, .head_branch] | @tsv')
           if [ -z "$latest_run" ]; then
@@ -119,6 +133,10 @@ jobs:
           fi
           if [ "$latest_ref" != "$GITHUB_REF_NAME" ]; then
             echo "::error::直近のアップロード成功 run ($latest_run) の起動元 ($latest_ref) が、この実行のタグ ($GITHUB_REF_NAME) と一致しません"
+            exit 1
+          fi
+          if [[ "$unsettled_at" > "$latest_at" ]]; then
+            echo "::error::別 commit のアップロード (run $unsettled_run) が後から失敗しており、下書きが置き換わった可能性があります。$GITHUB_REF_NAME の publish.yml を再実行してアップロードし直してください"
             exit 1
           fi
           echo "✅ アップロード成功 run: $latest_run ($latest_sha, $latest_ref)"

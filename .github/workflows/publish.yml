@@ -24,17 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-attempt: ${{ steps.artifact-identity.outputs.attempt }}
-      # version を後続 job (publish / publish-firefox) の pre-flight check に渡す。
-      # 同 version が既に CWS / AMO に存在する場合、publish step を skip して
-      # 「同 version 重複 push 拒否」エラーを未然に防ぐ。
-      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Record native artifact producer attempt
         id: artifact-identity
         shell: bash
         run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      # サプライチェーン攻撃対策で SHA ピン留め。タグは指すコミットを書き換え可能なため
-      # 信頼境界として弱い。バージョン更新時は SHA を取り直してタグコメントも合わせる。
       - name: Checkout release commit with native git
         shell: bash
         env:
@@ -94,7 +88,7 @@ jobs:
       - name: AMO listing metadata を検証
         run: bun test ./scripts/New-AmoMetadata.test.mjs
       - name: src と scripts の構文を検証
-        run: find src scripts -type f ( -name '*.js' -o -name '*.mjs' ) -print0 | xargs -0 -r bun build --no-bundle --outdir "$RUNNER_TEMP/syntax-check"
+        run: find src scripts -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -r bun build --no-bundle --outdir "$RUNNER_TEMP/syntax-check"
 
       - name: zip パッケージを作成
         run: |
@@ -198,8 +192,6 @@ jobs:
         run: |
           ./scripts/Initialize-BunBuild.ps1 -VersionFile package.json
           if ($LASTEXITCODE -ne 0) { throw 'Bun setup failed' }
-          bun test ./scripts/New-AmoMetadata.test.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'AMO metadata tests failed' }
           # webstore/*.txt + package.json と scripts/New-AmoMetadata.mjs 内の公開メタデータを入力として
           # amo-metadata.json（名前/概要/カテゴリ/homepage/support_url/version.license）を生成。説明は Edictora が更新する。
           bun scripts/New-AmoMetadata.mjs

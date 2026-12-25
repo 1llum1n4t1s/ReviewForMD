@@ -40,6 +40,14 @@ jobs:
         run: bun run deps
       - name: Validate AMO listing metadata
         run: bun test ./scripts/New-AmoMetadata.test.mjs
+      # 提出スクリプトの破損を版タグの push 前に見つける（すべてオフライン。Secrets は使わない）。
+      - name: Validate store submission scripts offline
+        shell: pwsh
+        run: |
+          foreach ($test in 'Test-PublishCws', 'Test-PublishAmo', 'Test-FirefoxArchive') {
+            pwsh -NoProfile -File "scripts/$test.ps1" -WorkDirectory (Join-Path $env:RUNNER_TEMP "$test-check")
+            if ($LASTEXITCODE -ne 0) { throw "$test failed" }
+          }
       - name: Validate 1
         run: bun --bun run sync:support --check
       - name: Validate 2

@@ -82,7 +82,7 @@ try {
 
     foreach ($directory in @($chromeDir, $firefoxDir)) {
         Get-ChildItem -LiteralPath $directory -Recurse -Force |
-            Where-Object { $_.Name -eq ".DS_Store" -or $_.Name -like ".env*" -or $_.Name -like "*.env" -or $_.Name -like "*.swp" -or $_.Name -like "*~" } |
+            Where-Object { $_.Name -like ".*" -or $_.Name -like "*.env" -or $_.Name -like "*.swp" -or $_.Name -like "*~" } |
             Sort-Object FullName -Descending |
             ForEach-Object {  Remove-LocalWorkItem -LiteralPath $_.FullName -AllowedRoot $PSScriptRoot -IgnoreMissing }
     }

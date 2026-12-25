@@ -1,7 +1,6 @@
 # Generated files
 ReviewForMD.zip
 ReviewForMD-firefox.zip
-WebLoadingAssist.zip
 icons/icon-*.png
 temp-build/
 build-firefox/
@@ -26,7 +25,3 @@ webstore/bunfig.toml
 *.swp
 *~
 Thumbs.db
-
-
-# wrangler のローカル状態キャッシュ (web/ のデプロイ時に生成される)
-web/.wrangler/

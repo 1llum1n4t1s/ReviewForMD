@@ -31,7 +31,7 @@ zip -r "$chrome_archive" \
   src/ \
   icons/ \
   -x "*.DS_Store" "*.swp" "*~" \
-     "src/**/.env*" "src/**/.*" "src/**/*.env"
+     "*/.*" "*.env"
 
 # Firefox は同じ正本から background.scripts 形式の manifest.json を生成する。
 bun scripts/create-firefox-manifest.mjs manifest.json "$temp_dir/manifest.json"
@@ -40,7 +40,7 @@ zip -r "$firefox_archive" \
   src/ \
   icons/ \
   -x "*.DS_Store" "*.swp" "*~" \
-     "src/**/.env*" "src/**/.*" "src/**/*.env"
+     "*/.*" "*.env"
 (
   cd "$temp_dir"
   zip "$firefox_archive" manifest.json

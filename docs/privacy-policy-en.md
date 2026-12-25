@@ -1,6 +1,6 @@
 # Privacy Policy — いろいろMDコピー (Review For MD)
 
-**Last Updated: December 25, 2026**
+**Last Updated: December 26, 2026**
 
 ## Overview
 
@@ -42,7 +42,7 @@ Used to detect page navigation in SPAs (Single Page Applications) in order to re
 
 ### clipboardWrite
 
-Used by the popup's "Copy" action to write the formatted Markdown / VTT text to the user's clipboard. Clipboard writes occur only when the user clicks a button; the clipboard is never read.
+Used by the "Copy" action in the popup or in the Teams collection panel to write the formatted Markdown / VTT text to the user's clipboard. Clipboard writes occur only when the user clicks a button; the clipboard is never read.
 
 ### storage
 
@@ -59,8 +59,8 @@ Content scripts only operate on the following domains:
 - `https://console.aws.amazon.com/*` / `https://*.console.aws.amazon.com/*` (to read CodeCommit PR review content from the AWS Management Console)
 - `https://*.sharepoint.com/*` (to fetch VTT transcripts from Teams meeting recording pages)
 - `https://teams.microsoft.com/*` / `https://*.teams.microsoft.com/*`
-- `https://teams.live.com/*`
-- `https://teams.cloud.microsoft/*` (to fetch Microsoft Teams chat history)
+- `https://teams.live.com/*` / `https://*.teams.live.com/*`
+- `https://teams.cloud.microsoft/*` / `https://*.teams.cloud.microsoft/*` (to fetch Microsoft Teams chat history)
 - `https://support.kagayoi.com/*` (to verify the contact email, submit inquiries, and receive the submission result; no request is made unless you submit the form)
 
 For custom domains (such as self-hosted Azure DevOps instances), `optional_host_permissions` is used. The Extension only operates on an origin if the user has explicitly clicked "Allow this site" for that origin. It does not operate on any domain the user has not explicitly approved.
@@ -71,8 +71,8 @@ Data accessed by this Extension (PR titles, body, review comments, SharePoint St
 
 - Converted/formatted to Markdown or VTT format in browser memory
 - In response to an explicit user action (button click), one of the following is performed:
-  - Copied to the clipboard ("Copy as MD" button)
-  - Downloaded as a `.md` / `.vtt` file ("Download as MD" / "Download VTT" button)
+  - Copied to the clipboard ("Copy as MD" / "Copy VTT" button)
+  - Downloaded as a `.md` / `.vtt` file ("Download as MD" / "Download as VTT" button)
 - Discarded from memory after processing
 - PR content, transcripts, and chat messages are never transmitted to any external server
 
@@ -88,7 +88,7 @@ As an exception, the contact authentication session (the access token, email add
 
 While you fill in the contact form, a draft (name, email address, category, subject, message, the email address being verified or already verified, the time the verification code was requested, and an identifier that prevents duplicate submission) is kept temporarily in the extension's `chrome.storage.session` so you can resume after closing it. The draft does not include the verification code or access token, is not synchronized to other devices, and is not sent anywhere until you perform a send action. It is removed when the inquiry is sent successfully, when you clear all input, when a verified session of another account is detected, when the browser closes, or when the extension is reloaded or updated.
 
-However, when the user clicks the "Download as MD" or "Download VTT" button, the browser's native download mechanism saves a `.md` / `.vtt` file to the user's own Downloads folder. This is an explicit user-initiated save, and the Extension does not access the file after it is saved.
+However, when the user clicks the "Download as MD" or "Download as VTT" button, the browser's native download mechanism saves a `.md` / `.vtt` file to the user's own Downloads folder. This is an explicit user-initiated save, and the Extension does not access the file after it is saved.
 
 ## Contact form
 

@@ -55,13 +55,16 @@ Microsoft Teams（`teams.microsoft.com` / `teams.live.com` / `teams.cloud.micros
 
 ### コメント 1
 
-**投稿者:** tanaka  **日時:** 2026/02/17 10:30
+**投稿者:** tanaka
+**日時:** 2026/02/17 10:30
 
 エラーハンドリングを追加してください。
 
 ### コメント 2
 
-**投稿者:** suzuki  **日時:** 2026/02/17 11:00  **ファイル:** `src/auth/login.ts`
+**投稿者:** suzuki
+**日時:** 2026/02/17 11:00
+**ファイル:** `src/auth/login.ts`
 
 この条件分岐は不要では？
 ```

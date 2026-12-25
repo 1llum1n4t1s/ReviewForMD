@@ -40,11 +40,11 @@
 
 `kind` は `pr`（GitHub / DevOps / CodeCommit）、`vtt`（SharePoint）、`teams-md`（Teams）です。状態応答は `{siteType, pageType, available, title, reason}`、PR・VTTの操作応答は保存時 `{ok}`、コピー時 `{ok, text}`、失敗時 `{ok:false, error}` を返します。
 
-PR詳細の各Extractorは開始時のURLを保持し、通信・会話展開・タブ切替の待機後に照合して、別PRのDOMを混ぜません。アクション実行側も開始URLとcleanupで進める世代を保存し、完了時に一致する場合だけ保存またはコピー用文字列を返します。
+PR詳細の各Extractorは開始時のURLを保持し、通信・会話展開・タブ切替の待機後に照合して、別PRのDOMを混ぜません。CodeCommitは抽出中に自分でタブを切り替えてURLが変わるため、完全一致でなくorigin・リポジトリ・PR番号で照合し（`isSamePage`）、タブ名とhashを無視して、regionは両方にあり値が違うときだけ別ページとします。アクション実行側も同じ照合を使い、開始URLとcleanupで進める世代を保存し、完了時に一致する場合だけ保存またはコピー用文字列を返します。
 
 ### PR一覧ページ
 
-content scriptがGitHub / DevOpsの各行へ小型ボタンを注入し、対象PRのHTMLまたはAPIを背景取得してMarkdownを直接保存します。GitHubのHTML取得は、現在ページや一覧リンクが `/files`、`/commits`、`/checks` 等のサブタブでも本文と会話を欠落させないよう、常に `/{owner}/{repo}/pull/{id}` のConversation URLへ正規化します。CodeCommitはクライアントレンダリングSPAのため、一覧取得を行わず詳細ページだけを対象にします。
+content scriptがGitHub / DevOpsの各行へ小型ボタンを注入し、対象PRのHTMLまたはAPIを背景取得してMarkdownを直接保存します。GitHubのHTML取得は、現在ページや一覧リンクが `/files`、`/commits`、`/checks` 等のサブタブでも本文と会話を欠落させないよう、常に `/{owner}/{repo}/pull/{id}` のConversation URLへ正規化します。行が使い回されて別のPRに変わることがあるため、対象のURLは注入時でなくクリック時に行のリンクから読みます。CodeCommitはクライアントレンダリングSPAのため、一覧取得を行わず詳細ページだけを対象にします。
 
 一覧ボタンの成否は可視テキスト・アクセシブル名へ反映し、独立した `role="status"` 領域でも通知します。
 
@@ -52,13 +52,13 @@ content scriptがGitHub / DevOpsの各行へ小型ボタンを注入し、対象
 
 初期文書ではscriptから同じAPI URLに含まれるDrive ID / File IDの組を抽出します。main worldのfetchフックは文字列・URL・Request入力から完全なID組と発生時のページURLを通知し、content scriptは現在ページの候補だけを信頼度順にAPIで検証します。SPA切替後は残存する初期scriptを使いません。確定したIDからトランスクリプトURLを得てVTTを取得します。取得URLは `temporaryDownloadUrl` の末尾を `/streamContent?is=1&applymediaedits=false` へ正規化し、クエリを上書きするため、元のSAS認証情報は残りません。認証Cookieが必要なため `credentials: 'include'` を使い、送信先はHTTPSの `*.sharepoint.com` に限定します。`omit` では401になった実績があり、Cookieはドメインスコープで送信されます。
 
-利用可否判定とVTT取得は開始URLと世代を通信後に照合してからID・キャッシュを更新し、結果を返します。URL変更とresetで世代を進め、同じURLのreset前の処理も破棄します。ID未取得と通信・権限エラーはキャッシュせず、次の操作で再評価します。
+利用可否判定とVTT取得は開始URLと世代を通信後に照合してからID・キャッシュを更新し、結果を返します。URL変更とresetで世代を進め、同じURLのreset前の処理も破棄します。ID未取得と通信・権限エラーはキャッシュせず、次の操作で再評価します。候補にトランスクリプトが見つからず404以外の失敗が1件でもあれば失敗とし、「無し」は成功して空の候補があり、残りが404の場合だけです。解決中に候補が追加・昇格されて未発見なら最大3回やり直し、候補が変わった解決の結果はキャッシュしません。
 
 ### Teamsチャット
 
-仮想スクロールで画面外要素が破棄されるため、最新位置から上方向へ段階スクロールし、各viewportのメッセージをID単位で蓄積します。移動幅は `max(200, clientHeight * 0.8)` とし、上端で古いメッセージの追加を待ちます。高さが増えない状態が3回続けば取得可能な履歴の先頭と判断します。mid（数値ID）、timestamp、収集順の優先で時系列整列した後、欠けた送信者と `time[datetime]` 由来の信頼できる時刻を直前の値から前方補完し、選択した開始月の月初 `sinceMs` から現在までへ絞ります。title由来の粗い日時は月判定・遡り停止に使わず、判定時刻が補完できないメッセージは残します。過去月の翌月初による上限は設けません。履歴が指定期間より短い場合は、取得可能な履歴の先頭で収集を正常終了し、取得できた分を保存します。進捗、部分保存、中止、会話切替時の破棄はページ内オーバーレイで完結します。
+仮想スクロールで画面外要素が破棄されるため、最新位置から上方向へ段階スクロールし、各viewportのメッセージをID単位で蓄積します。移動幅は `max(200, clientHeight * 0.8)` とし、上端で古いメッセージの追加を待ちます。高さが増えない状態が3回続けば取得可能な履歴の先頭と判断します。mid（数値ID）、timestampの優先で時系列整列し、どちらも無い行は収集順で隣の行のキーを整列だけに使い、同値は収集順に並べます。その後、欠けた送信者と `time[datetime]` 由来の信頼できる時刻を直前の値から前方補完し、選択した開始月の月初 `sinceMs` から現在までへ絞ります。title由来の粗い日時は月判定・遡り停止に使わず、判定時刻が補完できないメッセージは残します。過去月の翌月初による上限は設けません。履歴が指定期間より短い場合は、取得可能な履歴の先頭で収集を正常終了し、取得できた分を保存します。進捗、部分保存、中止、会話切替時の破棄はページ内オーバーレイで完結します。
 
-収集結果は終了理由を保持します。時間・件数・反復上限、スクロール領域未検出、「ここまでで保存」は、取得済みデータを保存しつつ画面とMarkdownに部分履歴と理由を明記し、利用者が確認できるよう完了パネルを自動で閉じません。期間下限または取得可能な履歴の先頭への到達は通常完了です。ファイル名はチャット名と保存日のローカル日付から `チャット名_yyyyMMdd.md` とします。コピーは完了パネルのボタンを利用者が押して実行するため、popupのフォーカスや寿命に依存しません。0件の場合は保存せず、生収集0件と期間フィルタ後0件を区別したエラーを表示します。
+収集結果は終了理由を保持します。時間・件数・反復上限、スクロール領域未検出、収集中のスクロール領域の消失・非表示、「ここまでで保存」は、取得済みデータを保存しつつ画面とMarkdownに部分履歴と理由を明記し、利用者が確認できるよう完了パネルを自動で閉じません。期間下限または取得可能な履歴の先頭への到達は通常完了です。ファイル名はチャット名と保存日のローカル日付から `チャット名_yyyyMMdd.md` とします。コピーは完了パネルのボタンを利用者が押して実行するため、popupのフォーカスや寿命に依存しません。0件の場合は保存せず、生収集0件と期間フィルタ後0件を区別したエラーを表示します。
 
 ### お問い合わせ
 
@@ -71,32 +71,36 @@ popupの共通Web Componentが、メール確認コードによる認証後に�
 | 対象 | 採用方式 | 理由とトレードオフ |
 | --- | --- | --- |
 | GitHub | ライブDOMと同一オリジンHTML fetchを統合 | 折りたたみ・遅延表示コメントを補える一方、GitHub DOM構造への追随が必要。 |
-| Azure DevOps | DOM → REST API → Items / FileDiffs補完 | 遅延DOMでも完全性を高められる一方、URL解析と複数API呼び出しが必要。 |
+| Azure DevOps | REST API優先 → DOMで補完 → Items / FileDiffsで差分補完 | 遅延DOMでも完全性を高められる一方、URL解析と複数API呼び出しが必要。 |
 | AWS CodeCommit | 詳細ページのDOMのみ | SigV4秘密鍵を拡張へ持ち込まない代わりに、Cloudscape DOMセレクタの保守が必要。 |
 | SharePoint | 埋め込みID → fetchフック → SharePoint API | 初期HTML差異に耐える一方、認証済み同一オリジン通信が必要。 |
 | Teams | DOM自動スクロール | 非公開内部APIへ依存しない代わりに、仮想スクロールとDOM変更への追随が必要。 |
 
 ## サイト判定とSPA遷移
 
-各サイトはmanifestの5つのcontent scriptエントリで独立して読み込まれます。スクリプトはES modulesではなく、IIFEの公開グローバルを読み込み順で共有します。共有fetchはGitHub・DevOps・SharePointが使用し、CodeCommitとTeamsはDOMだけを取得元にします。`RfmdFetch` は本文消費まで30秒のタイムアウトを保ち、429・503・ネットワークエラーに指数バックオフで再試行します。
+各サイトはmanifestの5つのcontent scriptエントリで独立して読み込まれます。スクリプトはES modulesではなく、IIFEの公開グローバルを読み込み順で共有します。共有fetchはGitHub・DevOps・SharePointが使用し、CodeCommitとTeamsはDOMだけを取得元にします。`RfmdFetch` は本文消費まで（再試行を含めた全体で）30秒のタイムアウトを保ち、GETの429・503・ネットワークエラーは400ms後に1回だけ再試行します。
 
-GitHubはホストとPRパス、DevOpsの既知ホストは大文字小文字を区別しないPRパスで判定します。カスタムドメインDevOpsの詳細判定はURLパスを含むシグナルが2つ以上、一覧は一覧パスとDOMシグナル1つです。注入許可の `verifyAzureDevOpsInTab` はオンプレ環境の検出漏れを避けるためシグナル1つを採用します。service workerとpopupは別コンテキストであるため同一定義を持ち、同期方法は [AGENTS.md](AGENTS.md#読み込みサイト判定) に記載します。
+GitHubはホストとPRパス、DevOpsの既知ホストは大文字小文字を区別しないPRパスで判定します。カスタムドメインDevOpsの詳細判定はPRパスを必須としてDOMシグナル1つ以上、一覧は一覧パスとDOMシグナル1つです。注入許可の `verifyAzureDevOpsInTab` はオンプレ環境の検出漏れを避けるためシグナル1つを採用します。service workerとpopupは別コンテキストであるため同一定義を持ち、同期方法は [AGENTS.md](AGENTS.md#読み込みサイト判定) に記載します。
 
 CodeCommitはAWSコンソールホストとPR詳細パス、SharePointはSharePointホストと `stream.aspx`、TeamsはTeamsホストとメッセージDOMで判定します。CodeCommitのCloudscapeとTeamsのDOMは変化しやすいため、セレクタは各Extractorの `SELECTORS` に集約します。CodeCommit本文・コメントはbest-effortで、両方空の場合は警告を出しつつタイトルを出力します。
 
-ナビゲーション検出はservice worker通知、History APIフック、popstate、GitHubのturbo:load、hashchangeの5経路です。再初期化は300msでまとめ、一覧だけのMutationObserverは400msでまとめます。Teamsはservice workerの対象ではなく、content scriptで遷移を処理します。cleanupは一覧ボタンのタイマー・DOM、SharePoint候補・キャッシュ、Teams収集・オーバーレイを片付けます。
+ナビゲーション検出はservice worker通知、History APIフック、popstate、GitHubのturbo:load、hashchangeの5経路です。service workerの間引きは履歴イベントだけに適用し、読み込み完了では必ず注入を試みます。再初期化は300msでまとめますが、Teamsの収集の破棄だけは通知を受けた時点で同期的に行います。一覧だけのMutationObserverは400msでまとめます。Teamsはservice workerの対象ではなく、content scriptで遷移を処理します。cleanupは一覧ボタンのタイマー・DOM、SharePoint候補・キャッシュ、Teams収集・オーバーレイを片付けます。
 
-静的注入に失敗した場合のフォールバックは既知DevOpsとCodeCommitだけです。カスタムドメインはpopupで対象originへの任意権限を要求し、DevOpsシグナルを検証してからservice workerへ注入を依頼します。GitHub・SharePoint・Teamsへ別Extractorを動的注入しないのは、初期化済みフラグが正規の静的注入を妨げるのを防ぐためです。
+静的注入に失敗した場合のフォールバックは既知DevOpsとCodeCommitだけです。カスタムドメインはpopupで対象originへの任意権限を要求し、DevOpsシグナルを検証してからservice workerへ注入を依頼します。検証するのはDevOpsのPR詳細・一覧のパスだけです。Firefoxの一致パターンはポートに対応しないため、権限のoriginはFirefoxだけポートを除いて作ります（`originPattern` はservice workerとpopupが同じ定義を持ちます）。GitHub・SharePoint・Teamsへ別Extractorを動的注入しないのは、初期化済みフラグが正規の静的注入を妨げるのを防ぐためです。
 
 ## 差分とMarkdownの整合性
 
-GitHub詳細はライブDOMの隠れた会話を展開してから、同一オリジンのHTMLをDOMParserで解析して不足を補います。一覧取得はHTMLだけを使います。両経路とも `turbo-frame[src]` とpagination formのactionから隠れた会話を追加取得します。pagination formの親DIVには既存スレッドが同居するため、置換はform自体だけに限定します。Cookie付きGitHub REST APIはCORS制約があるため、取得元を同一オリジンHTMLにしています。
+GitHub詳細はライブDOMの隠れた会話を展開してから、同一オリジンのHTMLをDOMParserで解析して不足を補います。一覧取得はHTMLだけを使います。両経路とも `turbo-frame[src]` とpagination formのactionから隠れた会話を追加取得します。解決済み・古い差分のスレッドは枠だけが届くため、`data-deferred-content-url` から中身を同時6件までで取得し、取れなければ警告を付けます。Copilot などの自動レビューコメントはHTMLに本文が無いため、`automated-review-comment` の埋め込みJSONから題名・本文・修正案を読みます。人が書いた変更の提案（Suggested change）も `修正案` の差分として出力します。1件も読めないスレッドや読めない自動コメントがあるとき、追加取得が全体で60秒を超えたときも警告を付けます。pagination formの親DIVには既存スレッドが同居するため、置換はform自体だけに限定します。Cookie付きGitHub REST APIはCORS制約があるため、取得元を同一オリジンHTMLにしています。
 
-DevOpsはDOMコメントがない・不十分な場合にthreadsとiterationsのREST APIへフォールバックし、残る差分不足をItems / FileDiffsで補います。DOM差分はファイルと非空の対象行が完全一致する場合だけ採用します。DOM側スレッドをAPIで再補完する際は、投稿者・パス・既知の行範囲で一意に対応する候補だけを採用し、使用済み候補も曖昧さ判定に含めます。曖昧なら別スレッドのコードを付けるより差分欠落を選びます。取得は6タスクずつで、各タスク内でsnippetを生成してファイル全文を後続batchへ保持しないため、長いレビューでもメモリ蓄積を抑えます。
+両経路とも、取得の失敗・上限で欠けた可能性があるときは本文の末尾へ警告を付けて保存し、404や未ログインの画面は失敗にします。
 
-重複除去のキーは投稿者・ファイル・本文・日時・対象行です。日時と対象行も含めることで、botが同じファイルへ同じテンプレート文を別のレビューラウンドで投稿しても残せます。同じ親コメントの複数ソースは返信を統合し、返信も同じキーで重複除去します。入力スレッドは変更しません。
+DevOpsはPR情報とthreadsのREST APIを優先し、片方だけ失敗したときは残りをDOMで補って警告を付けます。両方失敗してDOMからも何も取れなければ失敗にします。本文はAPIの説明を使い、同じPRの画面だと確認できて専用セレクタから取れたときだけ、メンションの表示名が残るDOMの本文を使います。プロジェクト名を省いた短縮URLでは、プロジェクトと同名のリポジトリとしてAPI URLを組み立てます。
 
-HTML→Markdownは深度上限80の再帰DOM走査で、見出し、文字装飾、言語付きコード、相対URL解決、画像、ネストしたリスト、表、引用、チェックボックスを変換します。リスト・表は専用変換へ深度を引き継ぎ、一度だけ走査します。危険なURIスキームを除き、リンク文字列とURLをエスケープし、data URI画像はプレースホルダへ置き換え、GitHub Code Review Agentのバッジ画像を除きます。Teams本文は変換前に添付画像・ファイルカードをクローンから除き、添付の二重出力を防ぎます。
+差分不足はItems / FileDiffsで補います。基点は共通コミットで、左側（削除行）だけのコメントが2つのイテレーションの比較に付いている場合は、行番号の元になった比較元イテレーションのコミットを使います。DOM差分はファイルと非空の対象行が完全一致する場合だけ採用します。DOM側スレッドをAPIで再補完する際は、投稿者・パス・既知の行範囲で一意に対応する候補だけを採用し、使用済み候補も曖昧さ判定に含めます。曖昧なら別スレッドのコードを付けるより差分欠落を選びます。取得は6タスクずつで、各タスク内でsnippetを生成してファイル全文を後続batchへ保持しないため、長いレビューでもメモリ蓄積を抑えます。
+
+重複除去のキーは、サイトのコメントID（GitHub の `discussion_r…` / `issuecomment-…` / `pullrequestreview-…`）があればそのID、無ければ投稿者・ファイル・本文・日時・対象行です。GitHub はライブDOMと取得HTML、Conversation と Files changed で本文の空白やファイル表記が変わるため、IDで照合し、先に見つけた側に欠けているファイル・日時・差分だけを補います。日時と対象行も含めることで、botが同じファイルへ同じテンプレート文を別のレビューラウンドで投稿しても残せます。同じ親コメントの複数ソースは返信を統合し、返信も同じキーで重複除去します。入力スレッドは変更しません。
+
+HTML→Markdownは深度上限80の再帰DOM走査で、見出し、文字装飾、言語付きコード、相対URL解決、画像、動画・音声（リンク化）、ネストしたリスト、表、引用、チェックボックスを変換します。GitHubの添付は約5分で切れる署名付きURLで届くため、期限の無い `github.com/user-attachments/assets/{uuid}` へ戻します。リスト・表は専用変換へ深度を引き継ぎ、一度だけ走査します。危険なURIスキームを除き、リンク文字列とURLをエスケープし、data URI画像はプレースホルダへ置き換え、GitHub Code Review Agentのバッジ画像を除きます。Teams本文は変換前に添付画像・ファイルカードをクローンから除き、添付の二重出力を防ぎます。
 
 ## 多言語化
 

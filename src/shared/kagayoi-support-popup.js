@@ -1011,6 +1011,8 @@
           body: { email, code: this.code.value.trim() },
         })
         this.storeSession(session)
+        // 使い終えたコードは再利用できない。起票だけ失敗しても認証済みの表示へ移れるようにする。
+        this.resetVerification()
         await this.createTicket(session.accessToken, false)
       })
     }
@@ -1117,9 +1119,15 @@
         await action()
       } catch (error) {
         if (error.status === 401) {
-          this.clearSession()
-          this.resetVerification()
-          this.saveDraft()
+          if (error.message === "invalid code" && this.codeRequestedFor) {
+            // 打ち間違いは同じコードの入力し直しで済むので、コード欄を残す。
+            this.code.focus()
+            this.code.select()
+          } else {
+            this.clearSession()
+            this.resetVerification()
+            this.saveDraft()
+          }
         }
         this.setStatus(this.errorLabel(error), "error")
       } finally {
@@ -1277,40 +1285,11 @@
       left: Number.isFinite(window.scrollX) ? window.scrollX : 0,
       top: Number.isFinite(window.scrollY) ? window.scrollY : 0,
     }
-    documentScrollRestore = [
-      rememberInlineStyles(root, [
-        "overflow",
-        "width",
-        "min-width",
-        "max-width",
-        "height",
-        "min-height",
-        "max-height",
-        "scrollbar-width",
-        "scrollbar-color",
-      ]),
-      rememberInlineStyles(body, [
-        "overflow",
-        "position",
-        "top",
-        "right",
-        "left",
-        "width",
-        "min-width",
-        "max-width",
-        "height",
-        "min-height",
-        "max-height",
-        "scrollbar-width",
-        "scrollbar-color",
-      ]),
-    ]
-
     // Chrome の action popup は documentElement.scrollHeight が上限 (600px) を超えると、
     // overflow:hidden でもブラウザ側の外スクロールバーを強制する。現在の viewport 寸法へ
     // レイアウト自体を固定し、body を通常フローから外すことで dialog の1本だけにする。
     // fixed body の幅解決は Chromium のビルド差があるため、左右位置だけでなく pixel 幅も固定する。
-    applyLockedStyles(root, {
+    const rootStyles = {
       overflow: "hidden",
       width: lockedWidth,
       "min-width": lockedWidth,
@@ -1320,8 +1299,8 @@
       "max-height": lockedHeight,
       "scrollbar-width": "none",
       "scrollbar-color": "transparent transparent",
-    })
-    applyLockedStyles(body, {
+    }
+    const bodyStyles = {
       overflow: "hidden",
       position: "fixed",
       top: "0",
@@ -1335,7 +1314,13 @@
       "max-height": lockedHeight,
       "scrollbar-width": "none",
       "scrollbar-color": "transparent transparent",
-    })
+    }
+    documentScrollRestore = [
+      rememberInlineStyles(root, Object.keys(rootStyles)),
+      rememberInlineStyles(body, Object.keys(bodyStyles)),
+    ]
+    applyLockedStyles(root, rootStyles)
+    applyLockedStyles(body, bodyStyles)
   }
 
   function unlockDocumentScroll() {

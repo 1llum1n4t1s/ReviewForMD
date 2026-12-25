@@ -5,11 +5,12 @@
     "": {
       "name": "review-for-md",
       "devDependencies": {
-        "@kagayoi/support-extension": "1.0.16",
+        "@kagayoi/support-extension": "1.0.17",
       },
     },
   },
+  "trustedDependencies": [],
   "packages": {
-    "@kagayoi/support-extension": ["@kagayoi/support-extension@1.0.16", "", { "bin": { "kagayoi-support-sync": "bin/kagayoi-support-sync.mjs" } }, "sha512-vlSTrTRogeiF+Sxad2lK+Q6l6t2uUe4b/2JtzwTfCpo+7NcWX5Zvtr/nw64zRgb3y7CiAbFPC6NaXUJhxYtC4A=="],
+    "@kagayoi/support-extension": ["@kagayoi/support-extension@1.0.17", "", { "bin": { "kagayoi-support-sync": "bin/kagayoi-support-sync.mjs" } }, "sha512-SjUqxPEaxzDeTkykrYGJ8nYdAi6k8tuO4K/mPW6KzC/q4mes7wp32+oP12zYaeGE6jeAO96sTRlkiFXd9XlVKA=="],
   }
 }

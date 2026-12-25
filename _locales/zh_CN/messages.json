@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "下载完成"
   },
-  "listFeedbackCopyDone": {
-    "message": "复制完成"
-  },
   "listFeedbackDownloadFailed": {
     "message": "下载失败"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "复制失败"
   },
   "teamsOverlayTitle": {
     "message": "正在收集Teams聊天"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "无法提取消息（Teams的页面结构可能已更改）。"
   },
+  "teamsErrorInterrupted": {
+    "message": "在获取到任何消息之前收集已停止（已手动停止，或聊天界面被关闭或重新绘制）。请重试。"
+  },
   "teamsErrorCollect": {
     "message": "收集时发生错误：$ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "已达到收集时间上限，所选期间的历史记录仅为一部分。"
+  },
+  "teamsNoteScrollerLost": {
+    "message": "收集过程中聊天界面已关闭或重新绘制，所选期间的历史记录仅为一部分。"
   },
   "teamsNoteMessageLimit": {
     "message": "已达到收集条数上限，所选期间的历史记录仅为一部分。"

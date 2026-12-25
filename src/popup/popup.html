@@ -403,7 +403,9 @@
       color: var(--fg-dim);
       animation: rise 0.4s ease both;
     }
-    .note:empty { display: none; }
+    /* display:none にすると読み上げ対象から外れるため、空のときは余白だけ消す */
+    .note:empty { margin: 0; padding: 0; border: 0; animation: none; }
+    .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
     /* ── 許可フロー ── */
     .grant-btn {
@@ -509,7 +511,8 @@
   </div>
 
   <div id="actions" class="actions"></div>
-  <p id="note" class="note"></p>
+  <p id="note" class="note" role="status" aria-live="polite"></p>
+  <p id="announce" class="sr-only" role="status" aria-live="polite"></p>
 
   <button id="grant-btn" class="grant-btn" type="button" data-i18n="popupGrantButton">
     Allow on this site

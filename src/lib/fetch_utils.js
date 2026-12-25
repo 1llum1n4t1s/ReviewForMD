@@ -12,34 +12,42 @@ var RfmdFetch = RfmdFetch || (() => {
   /** 個別 fetch のタイムアウト (ms)。サーバー無応答時の UI フリーズ上限。 */
   const TIMEOUT_MS = 30000;
 
+  /** 429 / 503 / ネットワークエラーの後、再試行するまでの待ち時間 (ms)。 */
+  const RETRY_DELAY_MS = 400;
+
   /**
-   * fetch とレスポンス処理を同じタイムアウト内で実行する。
+   * fetch と本文の読み取りを、再試行を含めて全体で 1 つのタイムアウト内で実行する。
+   * GET は 429 / 503 / ネットワークエラーのときだけ 1 回再試行する。
+   * 失敗応答の本文はここで解放し、body は null にする。
    * @template T
    * @param {string} url
    * @param {RequestInit} options
-   * @param {(response: Response) => Promise<T>} consume
-   * @returns {Promise<T>}
+   * @param {(response: Response) => Promise<T>} read
+   * @returns {Promise<{ response: Response, body: T | null }>}
    */
-  async function _runWithTimeout(url, options, consume) {
+  async function _request(url, options, read) {
+    const isGet = (options.method || 'GET').toUpperCase() === 'GET';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
-      const response = await fetch(url, { ...options, signal: controller.signal });
-      return await consume(response);
+      for (let attempt = 0; ; attempt++) {
+        const canRetry = isGet && attempt === 0;
+        try {
+          const response = await fetch(url, { ...options, signal: controller.signal });
+          if (response.ok) return { response, body: await read(response) };
+          try { await response.body?.cancel(); } catch { /* 既に閉じている等 */ }
+          if (!canRetry || (response.status !== 429 && response.status !== 503)) {
+            return { response, body: null };
+          }
+        } catch (e) {
+          // 中止と JSON 解析エラーは、再試行しても待ちが延びるだけなのでそのまま投げる。
+          if (!canRetry || controller.signal.aborted || e?.name === 'SyntaxError') throw e;
+        }
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      }
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * ヘッダー取得までをタイムアウト対象にする fetch ラッパ。
-   * 本文も読む場合は withText / withJson を使う。
-   * @param {string} url
-   * @param {RequestInit} [options]
-   * @returns {Promise<Response>}
-   */
-  async function withTimeout(url, options = {}) {
-    return _runWithTimeout(url, options, async (response) => response);
   }
 
   /**
@@ -49,10 +57,8 @@ var RfmdFetch = RfmdFetch || (() => {
    * @returns {Promise<{ response: Response, text: string }>}
    */
   async function withText(url, options = {}) {
-    return _runWithTimeout(url, options, async (response) => ({
-      response,
-      text: response.ok ? await response.text() : '',
-    }));
+    const { response, body } = await _request(url, options, (res) => res.text());
+    return { response, text: body ?? '' };
   }
 
   /**
@@ -62,41 +68,9 @@ var RfmdFetch = RfmdFetch || (() => {
    * @returns {Promise<{ response: Response, json: any }>}
    */
   async function withJson(url, options = {}) {
-    return _runWithTimeout(url, options, async (response) => ({
-      response,
-      json: response.ok ? await response.json() : null,
-    }));
+    const { response, body } = await _request(url, options, (res) => res.json());
+    return { response, json: body };
   }
 
-  /**
-   * 429 / 503 / ネットワークエラーに限り、指数バックオフで最大 retries 回まで再試行する。
-   * 401/403/404 等は再試行しても無駄なのでそのまま返す。
-   * @param {string} url
-   * @param {RequestInit} [options]
-   * @param {number} [retries=1] 追加試行回数（0 で withTimeout と同等）
-   * @returns {Promise<Response>}
-   */
-  async function withRetry(url, options = {}, retries = 1) {
-    let lastErr = null;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      try {
-        const res = await withTimeout(url, options);
-        if ((res.status === 429 || res.status === 503) && attempt < retries) {
-          try { await res.body?.cancel(); } catch { /* 既に閉じている等 */ }
-          await new Promise((r) => setTimeout(r, 400 * (2 ** attempt)));
-          continue;
-        }
-        return res;
-      } catch (e) {
-        lastErr = e;
-        if (attempt < retries) {
-          await new Promise((r) => setTimeout(r, 400 * (2 ** attempt)));
-          continue;
-        }
-      }
-    }
-    throw lastErr || new Error('fetch failed');
-  }
-
-  return { withTimeout, withText, withJson, withRetry, TIMEOUT_MS };
+  return { withText, withJson, TIMEOUT_MS };
 })();

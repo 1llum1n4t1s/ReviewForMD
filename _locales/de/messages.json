@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "Download abgeschlossen"
   },
-  "listFeedbackCopyDone": {
-    "message": "Kopieren abgeschlossen"
-  },
   "listFeedbackDownloadFailed": {
     "message": "Download fehlgeschlagen"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "Kopieren fehlgeschlagen"
   },
   "teamsOverlayTitle": {
     "message": "Teams-Chat wird erfasst"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "Es konnten keine Nachrichten extrahiert werden (das Teams-Layout hat sich möglicherweise geändert)."
   },
+  "teamsErrorInterrupted": {
+    "message": "Die Erfassung wurde beendet, bevor Nachrichten abgerufen wurden (manuell gestoppt, oder die Chatansicht wurde geschlossen oder neu gezeichnet). Bitte versuchen Sie es erneut."
+  },
   "teamsErrorCollect": {
     "message": "Bei der Erfassung ist ein Fehler aufgetreten: $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "Das Zeitlimit für die Erfassung wurde erreicht, daher ist der Verlauf des gewählten Zeitraums nur teilweise vorhanden."
+  },
+  "teamsNoteScrollerLost": {
+    "message": "Die Chatansicht wurde während der Erfassung geschlossen oder neu aufgebaut, daher ist der Verlauf des gewählten Zeitraums nur teilweise vorhanden."
   },
   "teamsNoteMessageLimit": {
     "message": "Die maximale Nachrichtenzahl wurde erreicht, daher ist der Verlauf des gewählten Zeitraums nur teilweise vorhanden."

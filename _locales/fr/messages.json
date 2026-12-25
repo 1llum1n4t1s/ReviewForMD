@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "Téléchargement terminé"
   },
-  "listFeedbackCopyDone": {
-    "message": "Copie terminée"
-  },
   "listFeedbackDownloadFailed": {
     "message": "Échec du téléchargement"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "Échec de la copie"
   },
   "teamsOverlayTitle": {
     "message": "Collecte de la conversation Teams"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "Impossible d’extraire les messages (la mise en page de Teams a peut-être changé)."
   },
+  "teamsErrorInterrupted": {
+    "message": "La collecte s’est arrêtée avant d’obtenir le moindre message (arrêt manuel, ou affichage de la conversation fermé ou redessiné). Veuillez réessayer."
+  },
   "teamsErrorCollect": {
     "message": "Une erreur s’est produite pendant la collecte : $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "La durée maximale de collecte a été atteinte ; l’historique de la période sélectionnée est donc partiel."
+  },
+  "teamsNoteScrollerLost": {
+    "message": "La vue de la conversation a été fermée ou redessinée pendant la collecte ; l’historique de la période sélectionnée est donc partiel."
   },
   "teamsNoteMessageLimit": {
     "message": "Le nombre maximal de messages a été atteint ; l’historique de la période sélectionnée est donc partiel."

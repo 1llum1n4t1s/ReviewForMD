@@ -141,7 +141,41 @@ var CodeCommitExtractor = CodeCommitExtractor || (() => {
       .trim();
   }
 
+  /** PR 詳細 URL を同一性キーと region に分解する（PR の URL でなければ null）。 */
+  function _parsePrUrl(url) {
+    try {
+      const u = new URL(url);
+      const m = u.pathname.match(/^\/codesuite\/codecommit\/repositories\/([^/]+)\/pull-requests\/(\d+)(?:\/|$)/i);
+      if (!m) return null;
+      return { key: `${u.origin}/${m[1]}/${m[2]}`, region: u.searchParams.get('region') };
+    } catch {
+      return null;
+    }
+  }
+
   /* ── 公開 API ─────────────────────────────────── */
+
+  /**
+   * タブ切替で変わらないページ識別キー。PR の URL でなければ URL そのもの。
+   * @param {string} [url]
+   * @returns {string}
+   */
+  function getPageKey(url = location.href) {
+    return _parsePrUrl(url)?.key ?? url;
+  }
+
+  /**
+   * 2つの URL が同じ PR ページか。region は両方にあって値が違うときだけ別ページとする。
+   * @param {string} startUrl
+   * @param {string} currentUrl
+   * @returns {boolean}
+   */
+  function isSamePage(startUrl, currentUrl) {
+    if (getPageKey(startUrl) !== getPageKey(currentUrl)) return false;
+    const start = _parsePrUrl(startUrl)?.region;
+    const current = _parsePrUrl(currentUrl)?.region;
+    return !start || !current || start === current;
+  }
 
   /**
    * PR 番号を取得する（URL ベース・最も堅牢）。
@@ -318,7 +352,7 @@ var CodeCommitExtractor = CodeCommitExtractor || (() => {
   async function extractAll() {
     const pageUrl = location.href;
     const assertCurrentPage = () => {
-      if (location.href !== pageUrl) throw new Error(Localizer.t('errorPageSwitchedPr', undefined, 'The PR page changed, so extraction was stopped'));
+      if (!isSamePage(pageUrl, location.href)) throw new Error(Localizer.t('errorPageSwitchedPr', undefined, 'The PR page changed, so extraction was stopped'));
     };
     // Details タブを開いてから本文を取る（Activity 開始時の本文欠落を防ぐ）
     await _activateTab(SELECTORS.detailsTabText);
@@ -339,5 +373,5 @@ var CodeCommitExtractor = CodeCommitExtractor || (() => {
     return MarkdownBuilder.buildFullMarkdown({ title, body, threads });
   }
 
-  return { getTitle, getPRNumber, getBody, getComments, extractAll };
+  return { getTitle, getPRNumber, getBody, getComments, getPageKey, isSamePage, extractAll };
 })();

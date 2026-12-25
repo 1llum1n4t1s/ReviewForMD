@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "ダウンロード完了"
   },
-  "listFeedbackCopyDone": {
-    "message": "コピー完了"
-  },
   "listFeedbackDownloadFailed": {
     "message": "ダウンロード失敗"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "コピー失敗"
   },
   "teamsOverlayTitle": {
     "message": "Teams チャットを収集中"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "メッセージを抽出できませんでした（Teams の画面構成が変わった可能性があります）。"
   },
+  "teamsErrorInterrupted": {
+    "message": "メッセージを取得する前に収集が止まりました（停止の操作、またはチャット画面が閉じたか再描画されたため）。もう一度お試しください。"
+  },
   "teamsErrorCollect": {
     "message": "収集中にエラーが発生しました: $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "収集時間の上限に達したため、指定期間の履歴は一部のみです。"
+  },
+  "teamsNoteScrollerLost": {
+    "message": "収集中にチャット画面が閉じられたか再描画されたため、指定期間の履歴は一部のみです。"
   },
   "teamsNoteMessageLimit": {
     "message": "収集件数の上限に達したため、指定期間の履歴は一部のみです。"

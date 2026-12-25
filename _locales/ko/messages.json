@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "다운로드 완료"
   },
-  "listFeedbackCopyDone": {
-    "message": "복사 완료"
-  },
   "listFeedbackDownloadFailed": {
     "message": "다운로드 실패"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "복사 실패"
   },
   "teamsOverlayTitle": {
     "message": "Teams 채팅 수집 중"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "메시지를 추출하지 못했습니다(Teams의 화면 구성이 변경되었을 수 있습니다)."
   },
+  "teamsErrorInterrupted": {
+    "message": "메시지를 가져오기 전에 수집이 중지되었습니다(중지 조작을 했거나 채팅 화면이 닫히거나 다시 그려짐). 다시 시도해 주세요."
+  },
   "teamsErrorCollect": {
     "message": "수집 중 오류가 발생했습니다: $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "수집 시간 한도에 도달하여 선택한 기간의 기록은 일부만 포함됩니다."
+  },
+  "teamsNoteScrollerLost": {
+    "message": "수집 중에 채팅 화면이 닫히거나 다시 그려져 선택한 기간의 기록은 일부만 포함됩니다."
   },
   "teamsNoteMessageLimit": {
     "message": "수집 건수 한도에 도달하여 선택한 기간의 기록은 일부만 포함됩니다."

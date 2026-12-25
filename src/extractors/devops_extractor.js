@@ -2,11 +2,11 @@
  * Azure DevOps プルリクエスト データ抽出モジュール
  *
  * DevOps は SPA で DOM が動的にレンダリングされるため、
- * DOM ベースの抽出に加えて REST API をフォールバックとして利用する。
+ * REST API を優先し、DOM は API 取得に失敗した部分の代替と補完に利用する。
  */
 var DevOpsExtractor = DevOpsExtractor || (() => {
-  // RfmdFetch.withTimeout と FETCH_TIMEOUT_MS は src/lib/fetch_utils.js の
-  // RfmdFetch.withTimeout / RfmdFetch.TIMEOUT_MS に集約済み。
+  // タイムアウト・再試行・失敗応答の解放は src/lib/fetch_utils.js の
+  // RfmdFetch.withText / withJson が行う。
 
   /**
    * PR タイトルを取得する
@@ -67,25 +67,37 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
     return '';
   }
 
+  // Overview タブの説明セクションの候補（先頭2つは説明専用、残りは汎用）
+  const BODY_SELECTORS = [
+    '.repos-pr-description .rendered-markdown',
+    '.repos-overview-description .rendered-markdown',
+    '.bolt-card-content .rendered-markdown',
+    '.repos-overview .rendered-markdown',
+  ];
+
+  // 汎用候補はコメント内の要素にも一致するため除外する
+  const COMMENT_CONTAINERS = '.repos-discussion-thread, .discussion-thread, .comment-thread, ' +
+    '.repos-discussion-comment, .vc-discussion-thread-comment';
+
+  /**
+   * @param {string[]} selectors
+   * @returns {string} 最初に見つかったコメント外の要素の Markdown
+   */
+  function _queryBody(selectors) {
+    for (const selector of selectors) {
+      const el = Array.from(document.querySelectorAll(selector))
+        .find((candidate) => !candidate.closest(COMMENT_CONTAINERS));
+      if (el) return MarkdownBuilder.htmlToMarkdown(el);
+    }
+    return '';
+  }
+
   /**
    * PR 本文を取得する
    * @returns {string}
    */
   function getBody() {
-    // Overview タブの説明セクション（複数のセレクタ候補で検索）
-    const candidates = [
-      '.repos-pr-description .rendered-markdown',
-      '.repos-overview-description .rendered-markdown',
-      '.bolt-card-content .rendered-markdown',
-      '.repos-overview .rendered-markdown',
-    ];
-
-    for (const selector of candidates) {
-      const el = document.querySelector(selector);
-      if (el) return MarkdownBuilder.htmlToMarkdown(el);
-    }
-
-    return '';
+    return _queryBody(BODY_SELECTORS);
   }
 
   /**
@@ -95,13 +107,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
   function getComments() {
     const threads = [];
 
-    // Activity/Discussion タブのコメント
-    // 処理済み要素の Set を受け取り、Inline 抽出で二重取得を防ぐ
-    const processedEls = _extractActivityComments(threads);
-
-    // Files タブのインラインコメント
-    // Activity で既に取得したスレッド DOM 要素を除外して二重取得を防ぐ
-    _extractInlineComments(threads, processedEls);
+    _extractActivityComments(threads);
 
     return MarkdownBuilder.deduplicateThreads(threads);
   }
@@ -109,17 +115,12 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
   /**
    * Activity タブのディスカッションコメントをスレッド単位で抽出
    * @param {Array<Array>} out - スレッドの配列（各要素はコメントの配列）
-   * @returns {Set<Element>} 処理済みスレッド要素の集合（二重取得防止用）
    */
   function _extractActivityComments(out) {
-    const processedEls = new Set();
-
     // .repos-discussion-thread を1スレッドとして扱う
     const threadEls = document.querySelectorAll('.repos-discussion-thread');
     if (threadEls.length > 0) {
       threadEls.forEach((threadEl) => {
-        processedEls.add(threadEl);
-
         const { filePath, diffContext } = _extractFileHeaderContext(threadEl);
 
         const threadComments = [];
@@ -135,55 +136,23 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
         });
         if (threadComments.length > 0) out.push(threadComments);
       });
-      return processedEls;
+      return;
     }
 
     // フォールバック: discussion-thread / comment-thread を1スレッドとして扱う
     const legacyThreads = document.querySelectorAll('.discussion-thread, .comment-thread');
     legacyThreads.forEach((thread) => {
-      processedEls.add(thread);
       const threadComments = [];
       const commentEls = thread.querySelectorAll('.comment-content');
       if (commentEls.length === 0) {
         const comment = _parseDevOpsComment(thread);
-        if (comment) threadComments.push(comment);
+        if (comment && comment.body) threadComments.push(comment);
       } else {
         commentEls.forEach((el) => {
           const comment = _parseDevOpsComment(el);
-          if (comment) threadComments.push(comment);
+          if (comment && comment.body) threadComments.push(comment);
         });
       }
-      if (threadComments.length > 0) out.push(threadComments);
-    });
-
-    return processedEls;
-  }
-
-  /**
-   * ファイル差分上のインラインコメントをスレッド単位で抽出
-   * @param {Array<Array>} out - スレッドの配列（各要素はコメントの配列）
-   * @param {Set<Element>} processedEls - Activity で処理済みのスレッド要素（二重取得防止用）
-   */
-  function _extractInlineComments(out, processedEls) {
-    const inlineThreads = document.querySelectorAll('.repos-discussion-thread');
-
-    inlineThreads.forEach((thread) => {
-      // Activity タブで既に処理済みのスレッドはスキップ
-      if (processedEls.has(thread)) return;
-      const { filePath, diffContext } = _extractFileHeaderContext(thread);
-
-      const threadComments = [];
-      const commentEls = thread.querySelectorAll(
-        '.vc-discussion-thread-comment, .repos-discussion-comment, .comment-content'
-      );
-      commentEls.forEach((el) => {
-        const comment = _parseDevOpsComment(el);
-        if (comment && comment.body) {
-          _decorateFirstComment(comment, threadComments.length === 0, filePath, diffContext);
-          threadComments.push(comment);
-        }
-      });
-
       if (threadComments.length > 0) out.push(threadComments);
     });
   }
@@ -273,7 +242,6 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
 
   /**
    * スレッドの先頭コメントにファイルパスと diff コンテキストを付与するヘルパー
-   * 3箇所の重複ロジックを統合
    * @param {object} comment - コメントオブジェクト
    * @param {boolean} isFirst - スレッド内の最初のコメントかどうか
    * @param {string} filePath
@@ -323,7 +291,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
       const threadComments = [];
       thread.comments.forEach((c) => {
         if (c.commentType === 'system') return;
-        const body = c.content ?? '';
+        const body = _closeOpenFence(c.content ?? '');
         if (!body) return;
         const comment = {
           author: c.author?.displayName || '',
@@ -348,35 +316,98 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
   /* ── REST API フォールバック ───────────────────── */
 
   /**
-   * REST API 経由で PR データを取得する（フォールバック）
-   * @param {{ baseUrl: string, repo: string, prId: string } | null} [urlInfoOverride]
+   * REST API 経由で PR 情報と threads を取得する
+   *
+   * 2つは別々の権限境界を持つため、片方が失敗してももう片方は使う。
+   * @param {{ baseUrl: string, repo: string, prId: string, repoAdded?: boolean } | null} [urlInfoOverride]
    *   extractAll() から URL スナップショットを渡すことで SPA 遷移中の URL 変化による
    *   urlInfo 不整合（P0#3 URL race）を防ぐ。省略時は内部で _parseDevOpsUrl() を呼ぶ。
-   * @returns {Promise<{title: string, body: string, threads: Array, rawApiThreads: Array, urlInfo: object}|null>}
+   * @returns {Promise<{prOk: boolean, threadsOk: boolean, prError: string, title: string, body: string, threads: Array, rawApiThreads: Array, urlInfo: object}|null>}
+   *   urlInfo は実際に使った URL（コレクション直下の URL で 400 になった場合は切替後のもの）
    */
   async function fetchViaApi(urlInfoOverride) {
-    const urlInfo = urlInfoOverride || _parseDevOpsUrl();
+    let urlInfo = urlInfoOverride || _parseDevOpsUrl();
     if (!urlInfo) return null;
 
-    try {
-      const [prData, threads] = await Promise.all([
-        _fetchJson(
-          `${urlInfo.baseUrl}/_apis/git/repositories/${urlInfo.repo}/pullRequests/${urlInfo.prId}?api-version=7.1`
-        ),
-        _fetchJson(
-          `${urlInfo.baseUrl}/_apis/git/repositories/${urlInfo.repo}/pullRequests/${urlInfo.prId}/threads?api-version=7.1`
-        ),
-      ]);
+    const fetchPr = (info, suffix = '') => _fetchJson(
+      `${info.baseUrl}/_apis/git/repositories/${info.repo}/pullRequests/${info.prId}${suffix}?api-version=7.1`
+    );
+    let [prResult, threadsResult] = await Promise.allSettled([
+      fetchPr(urlInfo),
+      fetchPr(urlInfo, '/threads'),
+    ]);
 
-      const title = prData.title || '';
-      const body = prData.description || '';
-      const { apiThreads, rawApiThreads } = _parseApiThreads(threads);
-
-      return { title, body, threads: apiThreads, rawApiThreads, urlInfo };
-    } catch (e) {
-      console.warn('[ReviewForMD] API fetch failed:', e);
-      return null;
+    // 任意名のコレクションでは URL からプロジェクト名の省略を判別できないため、400 のときだけ試す
+    if (prResult.reason?.status === 400 && !urlInfo.repoAdded && !_isGuid(urlInfo.repo)) {
+      const alt = { ...urlInfo, baseUrl: `${urlInfo.baseUrl}/${urlInfo.repo}`, repoAdded: true };
+      const [retried] = await Promise.allSettled([fetchPr(alt)]);
+      if (retried.status === 'fulfilled') {
+        urlInfo = alt;
+        prResult = retried;
+        [threadsResult] = await Promise.allSettled([fetchPr(alt, '/threads')]);
+      }
     }
+
+    [prResult, threadsResult].forEach((result) => {
+      if (result.status === 'rejected') console.warn('[ReviewForMD] API fetch failed:', result.reason);
+    });
+
+    const prData = prResult.value;
+    const { apiThreads, rawApiThreads } = _parseApiThreads(threadsResult.value);
+    return {
+      prOk: prResult.status === 'fulfilled',
+      threadsOk: threadsResult.status === 'fulfilled',
+      prError: String(prResult.reason?.message || prResult.reason || ''),
+      title: prData?.title || '',
+      body: _closeOpenFence(prData?.description || ''),
+      threads: apiThreads,
+      rawApiThreads,
+      urlInfo,
+    };
+  }
+
+  /**
+   * 生の Markdown で閉じ忘れたコードフェンスを末尾で閉じる（後続のコメントがコード扱いになるのを防ぐ）
+   * @param {string} markdown
+   * @returns {string}
+   */
+  function _closeOpenFence(markdown) {
+    let fence = null; // { indent, marker, inList }
+    let inList = false;
+    for (const line of markdown.split(/\r?\n/)) {
+      if (fence) {
+        const indent = line.search(/\S/);
+        // リスト項目内のフェンスは、字下げが浅い行で項目ごと終わる
+        if (fence.inList && indent >= 0 && indent < fence.indent) {
+          fence = null;
+        } else {
+          const close = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+          if (close && close[1][0] === fence.marker[0] && close[1].length >= fence.marker.length
+            && indent <= fence.indent + 3) {
+            fence = null;
+          }
+          continue;
+        }
+      }
+
+      const item = line.match(/^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/);
+      if (item) inList = true;
+      else if (/^\S/.test(line)) inList = false;
+
+      const rest = item ? line.slice(item[0].length) : line;
+      const open = rest.match(/^([ \t]*)(`{3,}(?=[^`]*$)|~{3,})/);
+      if (!open) continue;
+      const indent = (item ? item[0].length : 0) + open[1].length;
+      // リスト外の4文字以上の字下げは、フェンスではなくコードブロック
+      if (!inList && indent > 3) continue;
+      fence = { indent, marker: open[2], inList: inList && indent > 0 };
+    }
+    return fence ? `${markdown}\n${' '.repeat(fence.indent)}${fence.marker}` : markdown;
+  }
+
+  /** @param {string} value */
+  function _isGuid(value) {
+    return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
   }
 
   /**
@@ -406,10 +437,25 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
     const match = path.match(/^(.*)\/_git\/([^/]+)\/pullrequest\/(\d+)/i);
     if (!match) return null;
 
+    // プロジェクト名とリポジトリ名が同じ短縮 URL は、API 側でプロジェクト名を補う
+    const { hostname } = new URL(origin);
+    const segments = match[1].split('/').filter(Boolean);
+    const isDefaultCollection = (name) => name?.toLowerCase() === 'defaultcollection';
+    let omitted;
+    if (hostname === 'dev.azure.com') {
+      omitted = segments.length === 1;
+    } else if (hostname.endsWith('.visualstudio.com')) {
+      omitted = segments.length === 0 || (segments.length === 1 && isDefaultCollection(segments[0]));
+    } else {
+      omitted = isDefaultCollection(segments[segments.length - 1]);
+    }
+    const repoAdded = omitted && !_isGuid(match[2]);
+
     return {
-      baseUrl: `${origin}${match[1]}`,
+      baseUrl: `${origin}${match[1]}${repoAdded ? `/${match[2]}` : ''}`,
       repo: match[2],
       prId: match[3],
+      repoAdded,
     };
   }
 
@@ -433,7 +479,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
       throw new Error(Localizer.t('errorCrossOriginRequest', [String(new URL(url, location.origin).origin)], 'Cross-origin requests are not allowed: $1'));
     }
     const { response: res, json } = await RfmdFetch.withJson(url, { credentials: 'include' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
     return json;
   }
 
@@ -446,11 +492,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
     if (!_isSameOrigin(url)) return null;
     try {
       const { response: res, text } = await RfmdFetch.withText(url, { credentials: 'include' });
-      if (!res.ok) {
-        try { await res.body?.cancel(); } catch { /* 接続解放 */ }
-        return null;
-      }
-      return text;
+      return res.ok ? text : null;
     } catch {
       return null;
     }
@@ -459,9 +501,9 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
   /* ── Items API による差分コード補完 ────────────── */
 
   /**
-   * PR のイテレーション一覧を取得し、iterationId → { sourceCommitId, targetCommitId } のマップを返す
+   * PR のイテレーション一覧を取得し、iterationId → { sourceCommitId, commonCommitId } のマップを返す
    * @param {{ baseUrl: string, repo: string, prId: string }} urlInfo
-   * @returns {Promise<Map<number, { sourceCommitId: string, targetCommitId: string }>>}
+   * @returns {Promise<Map<number, { sourceCommitId: string, commonCommitId: string }>>}
    */
   async function _fetchIterations(urlInfo) {
     const data = await _fetchJson(
@@ -473,7 +515,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
         if (iter.id && iter.sourceRefCommit?.commitId) {
           map.set(iter.id, {
             sourceCommitId: iter.sourceRefCommit.commitId,
-            targetCommitId: iter.targetRefCommit?.commitId || iter.commonRefCommit?.commitId || '',
+            commonCommitId: iter.commonRefCommit?.commitId || iter.targetRefCommit?.commitId || '',
           });
         }
       });
@@ -525,10 +567,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
           fileDiffParams: [{ path: filePath, originalPath: filePath }],
         }),
       });
-      if (!res.ok) {
-        try { await res.body?.cancel(); } catch { /* 接続解放 */ }
-        return null;
-      }
+      if (!res.ok) return null;
       // レスポンスは FileDiff の配列（1ファイルのみリクエストしたので [0]）
       return data?.[0]?.lineDiffBlocks || null;
     } catch {
@@ -546,7 +585,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
    * @returns {Array<{prefix: string, lineNum: string, code: string}>}
    */
   function _extractLinesAroundTarget(fileContent, startLine, endLine, contextLines = 3) {
-    const lines = fileContent.split('\n');
+    const lines = fileContent.split(/\r?\n/);
     const from = Math.max(0, startLine - 1 - contextLines);
     const to = Math.min(lines.length, endLine + contextLines);
     const result = [];
@@ -578,8 +617,8 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
    * @returns {Array<{prefix: string, lineNum: string, code: string}>}
    */
   function _buildDiffWithBlocks(lineDiffBlocks, baseContent, modifiedContent, startLine, endLine, contextLines = 3) {
-    const baseLines = baseContent.split('\n');
-    const modLines = modifiedContent.split('\n');
+    const baseLines = baseContent.split(/\r?\n/);
+    const modLines = modifiedContent.split(/\r?\n/);
 
     // modified 側の行番号に対する変更種別マップを構築
     // modifiedLineMap[lineNum] = 'add' | 'edit-add'
@@ -675,6 +714,41 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
   }
 
   /**
+   * 基点側の行番号（左側のコメント）を中心にした diff を生成する
+   * @param {Array} lineDiffBlocks - FileDiffs API の lineDiffBlocks
+   * @param {string} baseContent - 基点側のファイル内容
+   * @param {string|null} modifiedContent - 変更側のファイル内容（削除されたファイルは null）
+   * @param {number} startLine - コメント対象の開始行番号（基点側, 1-based）
+   * @param {number} endLine - コメント対象の終了行番号（基点側, 1-based）
+   * @param {number} [contextLines=3] - 前後に含めるコンテキスト行数
+   * @returns {Array<{prefix: string, lineNum: string, code: string}>}
+   */
+  function _buildBaseSideDiff(lineDiffBlocks, baseContent, modifiedContent, startLine, endLine, contextLines = 3) {
+    const baseLines = baseContent.split(/\r?\n/);
+    const modLines = modifiedContent?.split(/\r?\n/);
+    const from = Math.max(1, startLine - contextLines);
+    const to = Math.min(baseLines.length, endLine + contextLines);
+    const result = [];
+    for (let baseLine = from; baseLine <= to; baseLine++) {
+      const block = lineDiffBlocks.find((b) =>
+        (b.changeType === 2 || b.changeType === 3) &&
+        baseLine >= b.originalLineNumberStart &&
+        baseLine < b.originalLineNumberStart + b.originalLinesCount
+      );
+      result.push({ prefix: block ? '-' : ' ', lineNum: String(baseLine), code: baseLines[baseLine - 1] });
+      // 編集ブロックの最終行の直後に、置き換え後の行を続ける
+      if (block?.changeType === 3 && modLines &&
+          baseLine === block.originalLineNumberStart + block.originalLinesCount - 1) {
+        for (let i = 0; i < block.modifiedLinesCount; i++) {
+          const modLine = block.modifiedLineNumberStart + i;
+          result.push({ prefix: '+', lineNum: String(modLine), code: modLines[modLine - 1] ?? '' });
+        }
+      }
+    }
+    return result;
+  }
+
+  /**
    * FileDiffs API + Items API を使って API スレッドに +/- 付き差分コードを補完する
    *
    * _enrichWithDomContext で既に diffLines が設定済みのスレッドはスキップし、
@@ -708,8 +782,8 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
       return;
     }
 
-    // 2. フェッチ対象を収集（filePath + sourceCommitId + targetCommitId で重複排除）
-    const fetchTasks = new Map(); // "filePath\0sourceCommitId" → { filePath, sourceCommitId, targetCommitId, entries }
+    // 2. フェッチ対象を収集（filePath + sourceCommitId + baseCommitId で重複排除）
+    const fetchTasks = new Map(); // "filePath\0sourceCommitId\0baseCommitId" → { filePath, sourceCommitId, baseCommitId, entries }
 
     apiThreads.forEach((thread, idx) => {
       if (!thread || thread.length === 0) return;
@@ -730,12 +804,19 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
 
       // API の threadContext.filePath を使用（DOM の filePath は短縮形の場合がある）
       const apiFilePath = rawThread.threadContext?.filePath || first.filePath;
-      const key = `${apiFilePath}\0${iterInfo.sourceCommitId}`;
+      // 右側のコメントは共通コミット基点。左側だけで比較元が別イテレーションなら、その source が基点
+      const tc = rawThread.threadContext;
+      const firstId = iterCtx.firstComparingIteration;
+      let baseCommitId = iterInfo.commonCommitId;
+      if (!tc?.rightFileStart && tc?.leftFileStart && firstId && firstId !== iterationId) {
+        baseCommitId = iterationMap.get(firstId)?.sourceCommitId || baseCommitId;
+      }
+      const key = `${apiFilePath}\0${iterInfo.sourceCommitId}\0${baseCommitId}`;
       if (!fetchTasks.has(key)) {
         fetchTasks.set(key, {
           filePath: apiFilePath,
           sourceCommitId: iterInfo.sourceCommitId,
-          targetCommitId: iterInfo.targetCommitId,
+          baseCommitId,
           entries: [],
         });
       }
@@ -755,14 +836,13 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
           const fetches = [
             _fetchFileContent(urlInfo, task.filePath, task.sourceCommitId),
           ];
-          if (task.targetCommitId) {
+          if (task.baseCommitId) {
             fetches.push(
-              _fetchFileContent(urlInfo, task.filePath, task.targetCommitId),
-              _fetchFileDiffs(urlInfo, task.filePath, task.targetCommitId, task.sourceCommitId),
+              _fetchFileContent(urlInfo, task.filePath, task.baseCommitId),
+              _fetchFileDiffs(urlInfo, task.filePath, task.baseCommitId, task.sourceCommitId),
             );
           }
           const [modifiedContent, baseContent = null, lineDiffBlocks = null] = await Promise.all(fetches);
-          if (!modifiedContent) return; // ファイル削除/移動 → lineRange のみ保持
 
           // 4. 取得直後に各スレッドの差分を生成する。
           // 全文はこのタスク内だけに保持し、後続バッチへ持ち越さない。
@@ -775,13 +855,18 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
             const endLine = tc.rightFileEnd?.line || tc.leftFileEnd?.line || startLine;
             if (!startLine) return;
 
-            let diffLines;
-            if (lineDiffBlocks && baseContent) {
-              diffLines = _buildDiffWithBlocks(
-                lineDiffBlocks, baseContent, modifiedContent, startLine, endLine
-              );
-            } else {
-              diffLines = _extractLinesAroundTarget(modifiedContent, startLine, endLine);
+            let diffLines = [];
+            if (!tc.rightFileStart) {
+              // 左側（削除行）の行番号は基点側のもの
+              if (baseContent) {
+                diffLines = lineDiffBlocks
+                  ? _buildBaseSideDiff(lineDiffBlocks, baseContent, modifiedContent, startLine, endLine)
+                  : _extractLinesAroundTarget(baseContent, startLine, endLine);
+              }
+            } else if (modifiedContent) { // ファイル削除/移動 → lineRange のみ保持
+              diffLines = lineDiffBlocks && baseContent
+                ? _buildDiffWithBlocks(lineDiffBlocks, baseContent, modifiedContent, startLine, endLine)
+                : _extractLinesAroundTarget(modifiedContent, startLine, endLine);
             }
             if (diffLines.length === 0) return;
 
@@ -822,6 +907,8 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
     const diffLines = [];
     let firstLineNum = '';
     let lastLineNum = '';
+    const commentedNums = [];
+    let ambiguous = false;
 
     rows.forEach((row) => {
       const spans = row.children;
@@ -865,50 +952,21 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
       // 行範囲の計算用
       if (lineNum && !firstLineNum) firstLineNum = lineNum;
       if (lineNum) lastLineNum = lineNum;
+
+      // コメント行には "Commented" が付く。旧新の番号が食い違う行はどちらか決められない
+      if (lineNum && /\bCommented\b/i.test(srText)) {
+        commentedNums.push(lineNum);
+        if (numTokens.some((n) => n !== lineNum)) ambiguous = true;
+      }
     });
 
     if (diffLines.length === 0) return undefined;
 
-    return { lineRange: _formatLineRange(firstLineNum, lastLineNum), diffLines };
-  }
-
-  /**
-   * 指定コメントコンテナから単一コメントデータを取得
-   * @param {Element} container
-   * @returns {{ author: string, body: string, filePath?: string, timestamp?: string }}
-   */
-  function extractSingleComment(container) {
-    return _parseDevOpsComment(container);
-  }
-
-  /**
-   * スレッド（.repos-discussion-thread）内の全コメント（親＋返信）を取得
-   * @param {Element} threadContainer
-   * @returns {Array<{ author: string, body: string, filePath?: string, timestamp?: string }>}
-   */
-  function extractThreadComments(threadContainer) {
-    const comments = [];
-
-    // ファイルパスと diff コンテキストを取得（フォールバック含む）
-    const { filePath, diffContext } = _extractFileHeaderContext(threadContainer);
-
-    // スレッド内の全コメント要素
-    // 全体抽出（_extractActivityComments / _extractInlineComments）と同じセレクタを使用
-    const commentEls = threadContainer.querySelectorAll(
-      '.repos-discussion-comment, .vc-discussion-thread-comment'
-    );
-    commentEls.forEach((el) => {
-      // spinner（未ロード）はスキップ: ヘッダーがなければ完全に未ロード
-      // ヘッダーがあっても本文が空なら _parseDevOpsComment で body が空になり除外される
-      if (el.querySelector('.bolt-spinner') && !el.querySelector('.repos-discussion-comment-header')) return;
-      const comment = _parseDevOpsComment(el);
-      if (comment && comment.body) {
-        _decorateFirstComment(comment, comments.length === 0, filePath, diffContext);
-        comments.push(comment);
-      }
-    });
-
-    return comments;
+    const shownRange = _formatLineRange(firstLineNum, lastLineNum);
+    const lineRange = commentedNums.length > 0 && !ambiguous
+      ? _formatLineRange(commentedNums[0], commentedNums[commentedNums.length - 1])
+      : shownRange;
+    return { lineRange, shownRange, diffLines };
   }
 
   /**
@@ -940,7 +998,8 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
       if (!diffContext) return;
 
       // 複合キー: filePath + lineRange で同一ファイル内の複数スレッドを区別
-      const key = `${filePath}\0${diffContext.lineRange || ''}`;
+      // 対象行を絞る前の表示範囲で対応付ける（左右の行番号が混ざる誤対応を増やさない）
+      const key = `${filePath}\0${diffContext.shownRange || ''}`;
       if (!compositeMap.has(key)) {
         compositeMap.set(key, diffContext);
       }
@@ -960,7 +1019,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
       const key = `${first.filePath}\0${apiLineRange}`;
       const ctx = apiLineRange ? compositeMap.get(key) : null;
       if (ctx) {
-        first.diffContext = ctx;
+        first.diffContext = { lineRange: apiLineRange, diffLines: ctx.diffLines };
       }
     });
   }
@@ -987,20 +1046,12 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
    * 一意に対応付けられるスレッドだけ Items API 経由で補完する。
    *
    * @param {Array<Array>} domThreads - DOM から取得したスレッド配列
-   * @param {object} [existingApiData] - 既に取得済みの fetchViaApi() 結果（省略時は内部で取得）
+   * @param {{ baseUrl: string, repo: string, prId: string } | null} urlInfo
    */
-  async function _enrichDomThreadsViaItemsApi(domThreads, existingApiData) {
-    // API データを取得（既存データがあればそれを使用し、重複 API コールを回避）
-    let apiData = existingApiData || null;
-    if (!apiData) {
-      try {
-        apiData = await fetchViaApi();
-      } catch (e) {
-        console.warn('[ReviewForMD] DOM補完用 API 取得失敗:', e);
-        return;
-      }
-    }
-    if (!apiData || !apiData.rawApiThreads || !apiData.urlInfo) return;
+  async function _enrichDomThreadsViaItemsApi(domThreads, urlInfo) {
+    // threads の取得に失敗した後の呼び出しなので、もう一度だけ取得を試す
+    const apiData = await fetchViaApi(urlInfo);
+    if (!apiData?.threadsOk) return;
 
     // DOM スレッドと API rawThread をマッチさせる
     // filePath + author + lineRange（行範囲）で対応付け
@@ -1071,8 +1122,8 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
    *
    *   そのため:
    *   1. API を最優先採用（DevOps Threads API が PR の完全なスレッド一覧を返す）
-   *   2. DOM は「差分コードの補完ソース」としてのみ使う（_enrichWithDomContext）
-   *   3. API 取得失敗時のみ DOM にフォールバック
+   *   2. DOM は「差分コードの補完ソース」と、本文のメンション表示名の維持に使う
+   *   3. API 取得に失敗した部分だけ DOM にフォールバックし、警告を付ける
    *
    * @returns {Promise<string>}
    */
@@ -1081,84 +1132,97 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
     const assertCurrentPage = () => {
       if (location.href !== pageUrl) throw new Error(Localizer.t('errorPageSwitchedPr', undefined, 'The PR page changed, so extraction was stopped'));
     };
-    let domTitle = getTitle();
-    let body = getBody();
+    const domTitle = getTitle();
+    const domBody = getBody();
     let threads = getComments(); // Array<Array<comment>> (DOM 由来)
-
-    let title = '';
-    let itemsApiDone = false; // Items API 補完が既に実行済みかどうか
-    let apiData = null; // _enrichDomThreadsViaItemsApi に渡すため extractAll スコープで保持
-    let usingApiThreads = false;
 
     // URL を一度だけスナップショットする。
     // fetchViaApi() と _fetchIterations() を並列化した場合、両者が別々に
     // _parseDevOpsUrl() を呼ぶと SPA ナビゲーションで URL が変わった際に
     // 異なる PR を指す urlInfo が混在し、Items API の補完データがズレる（P0#3 URL race）。
     const urlInfo = _parseDevOpsUrl();
+    let apiData = null;
     let iterationMapPre = null;
-    try {
-      const [apiResult, iterResult] = await Promise.allSettled([
-        fetchViaApi(urlInfo),  // スナップショット済み urlInfo を渡す
-        urlInfo ? _fetchIterations(urlInfo) : Promise.resolve(null),
-      ]);
-      if (apiResult.status === 'fulfilled') {
-        apiData = apiResult.value;
-      } else {
-        console.warn('[ReviewForMD] extractAll: API取得で予期しないエラー:', apiResult.reason);
-      }
-      if (iterResult.status === 'fulfilled' && iterResult.value) {
-        iterationMapPre = iterResult.value;
-      }
-    } catch (e) {
-      console.warn('[ReviewForMD] extractAll: API取得で予期しないエラー:', e);
+    const [apiResult, iterResult] = await Promise.allSettled([
+      fetchViaApi(urlInfo),  // スナップショット済み urlInfo を渡す
+      urlInfo ? _fetchIterations(urlInfo) : Promise.resolve(null),
+    ]);
+    if (apiResult.status === 'fulfilled') {
+      apiData = apiResult.value;
+    } else {
+      console.warn('[ReviewForMD] extractAll: API取得で予期しないエラー:', apiResult.reason);
+    }
+    // API の URL を切り替えた場合は、切替先で取り直させる
+    if (iterResult.status === 'fulfilled' && apiData?.urlInfo === urlInfo) {
+      iterationMapPre = iterResult.value;
     }
     assertCurrentPage();
 
-    if (apiData) {
-      // API タイトルを優先（DOM より確実）
-      if (apiData.title) title = `${apiData.title} ${getPRNumber()}`;
-      if (!body) body = apiData.body;
+    const prOk = !!apiData?.prOk;
+    const threadsOk = !!apiData?.threadsOk;
 
-      if (apiData.threads.length > 0) {
-        // API スレッドには diffLines が空のため、DOM から差分コードを補完
-        _enrichWithDomContext(apiData.threads);
-        // DOM で補完できなかった残りのスレッドを Items API で補完
-        try {
-          await _enrichWithItemsApi(
-            apiData.threads,
-            apiData.rawApiThreads,
-            apiData.urlInfo,
-            iterationMapPre
-          );
-        } catch (e) {
-          console.warn('[ReviewForMD] Items API 補完で予期しないエラー:', e);
-        }
-        assertCurrentPage();
-        itemsApiDone = true;
-
-        // API を採用（DOM とマージしない: タイムスタンプ/パス正規化差で重複が出るため）
-        threads = apiData.threads;
-        usingApiThreads = true;
-      }
-    }
-
-    // API が取れず DOM にフォールバックした場合のみ、DOM パスで取得したスレッドに
-    // diffLines が欠落しているものがあれば Items API で補完
-    // （diff コンテナが未ロード（スピナー表示中）のケースをカバー）
-    if (!usingApiThreads && !itemsApiDone && _hasMissingDiffLines(threads)) {
+    if (threadsOk) {
+      // API スレッドには diffLines が空のため、DOM から差分コードを補完
+      _enrichWithDomContext(apiData.threads);
+      // DOM で補完できなかった残りのスレッドを Items API で補完
       try {
-        await _enrichDomThreadsViaItemsApi(threads, apiData);
+        await _enrichWithItemsApi(
+          apiData.threads,
+          apiData.rawApiThreads,
+          apiData.urlInfo,
+          iterationMapPre
+        );
+      } catch (e) {
+        console.warn('[ReviewForMD] Items API 補完で予期しないエラー:', e);
+      }
+      assertCurrentPage();
+
+      // API を採用（DOM とマージしない: タイムスタンプ/パス正規化差で重複が出るため）
+      threads = apiData.threads;
+    } else if (_hasMissingDiffLines(threads)) {
+      // DOM にフォールバックした場合は、欠落した diffLines を Items API で補完
+      // （diff コンテナが未ロード（スピナー表示中）のケースをカバー）
+      try {
+        await _enrichDomThreadsViaItemsApi(threads, apiData?.urlInfo || urlInfo);
       } catch (e) {
         console.warn('[ReviewForMD] DOM diffLines 補完で予期しないエラー:', e);
       }
       assertCurrentPage();
     }
 
-    // API タイトルが取れなかった場合は DOM タイトルにフォールバック
-    if (!title) {
-      const prNum = getPRNumber();
-      title = domTitle ? `${domTitle} ${prNum}` : prNum || 'Pull Request';
+    // 本文の確定
+    let body = domBody;
+    if (prOk) {
+      body = apiData.body;
+      // API の生の本文はメンションが ID になるため、表示中の PR と確かめられる場合は DOM を使う
+      if (body && new RegExp(`(^|\\D)${apiData.urlInfo.prId}(\\D|$)`).test(document.title)) {
+        body = _queryBody(BODY_SELECTORS.slice(0, 2)) || body;
+      }
     }
+
+    // 空の成功の拒否
+    if (!prOk && !threadsOk && !domTitle && !body && threads.length === 0) {
+      throw new Error(Localizer.t('errorDevopsPrFetch', [apiData?.prError || ''], 'Failed to fetch DevOps PR information ($1)'));
+    }
+
+    // 警告の付与
+    let warning = '';
+    if (!prOk && !threadsOk) {
+      // l10n-ignore: 生成する Markdown に付与する警告文（生成物の文言は今回の対象外）
+      warning = '> ⚠️ PR 情報とレビューコメントの取得に失敗しました。画面に表示されている内容のみを出力しているため、欠けている可能性があります。';
+    } else if (!prOk) {
+      // l10n-ignore: 生成する Markdown に付与する警告文（生成物の文言は今回の対象外）
+      warning = '> ⚠️ PR 情報の取得に失敗しました。タイトルと本文は画面に表示されている内容です。';
+    } else if (!threadsOk) {
+      // l10n-ignore: 生成する Markdown に付与する警告文（生成物の文言は今回の対象外）
+      warning = '> ⚠️ レビューコメントの取得に失敗しました。画面に表示されているコメントのみを出力しているため、欠けている可能性があります。';
+    }
+    if (warning) body = body ? `${body}\n\n${warning}` : warning;
+
+    // API タイトルを優先（DOM より確実）
+    const prNum = getPRNumber();
+    let title = domTitle ? `${domTitle} ${prNum}` : prNum || 'Pull Request';
+    if (prOk && apiData.title) title = `${apiData.title} ${prNum}`;
 
     return MarkdownBuilder.buildFullMarkdown({ title: title.trim(), body, threads });
   }
@@ -1170,38 +1234,16 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
    * @returns {Promise<{title: string, markdown: string}>}
    */
   async function extractByPrUrl(prUrl) {
-    const urlInfo = _parseDevOpsUrl(prUrl);
-    if (!urlInfo) throw new Error(Localizer.t('errorDevopsUrlParse', [String(prUrl)], 'Could not parse the DevOps PR URL: $1'));
+    const parsedUrlInfo = _parseDevOpsUrl(prUrl);
+    if (!parsedUrlInfo) throw new Error(Localizer.t('errorDevopsUrlParse', [String(prUrl)], 'Could not parse the DevOps PR URL: $1'));
 
-    // prData と threads は別々のパーミッション境界を持つ (403/404 が別々に起こる)。
-    // Promise.all だと片方の失敗でもう一方のデータが捨てられ、原因不明のエラーになる。
-    // allSettled で個別判定し、prData 失敗時のみ throw、threads 失敗時は警告で続行。
-    const [prResult, threadsResult] = await Promise.allSettled([
-      _fetchJson(
-        `${urlInfo.baseUrl}/_apis/git/repositories/${urlInfo.repo}/pullRequests/${urlInfo.prId}?api-version=7.1`
-      ),
-      _fetchJson(
-        `${urlInfo.baseUrl}/_apis/git/repositories/${urlInfo.repo}/pullRequests/${urlInfo.prId}/threads?api-version=7.1`
-      ),
-    ]);
-    if (prResult.status === 'rejected') {
-      const reason = prResult.reason?.message || prResult.reason;
-      throw new Error(Localizer.t('errorDevopsPrFetch', [String(reason)], 'Failed to fetch DevOps PR information ($1)'));
-    }
-    const prData = prResult.value;
-    const threadsData = threadsResult.status === 'fulfilled'
-      ? threadsResult.value
-      : { value: [] };
-    let threadsFetchFailed = false;
-    if (threadsResult.status === 'rejected') {
-      const reason = threadsResult.reason?.message || threadsResult.reason;
-      console.warn(`[ReviewForMD] DevOps threads 取得失敗（本文のみで出力します）: ${reason}`);
-      threadsFetchFailed = true;
+    const apiData = await fetchViaApi(parsedUrlInfo);
+    if (!apiData.prOk) {
+      throw new Error(Localizer.t('errorDevopsPrFetch', [apiData.prError], 'Failed to fetch DevOps PR information ($1)'));
     }
 
-    const title = prData.title || 'Pull Request';
-    const body = prData.description || '';
-    const { apiThreads, rawApiThreads } = _parseApiThreads(threadsData);
+    const title = apiData.title || 'Pull Request';
+    const { body, threads: apiThreads, rawApiThreads, urlInfo } = apiData;
 
     // Items API で差分コードを補完
     try {
@@ -1213,7 +1255,7 @@ var DevOpsExtractor = DevOpsExtractor || (() => {
     const prNum = urlInfo.prId;
     const fullTitle = `${title} #${prNum}`;
     // スレッド取得失敗時は Markdown に警告セクションを付与してユーザーに伝える
-    const warningNote = threadsFetchFailed
+    const warningNote = !apiData.threadsOk
       // l10n-ignore: 生成する Markdown に付与する警告文（生成物の文言は今回の対象外）
       ? '\n\n> ⚠️ レビューコメントの取得に失敗しました。PR ページを直接開いてダウンロードしてください。'
       : '';

@@ -17,12 +17,17 @@ if (typeof importScripts === 'function') {
   importScripts('/src/shared/ui-localizer.js');
 }
 
-/** ナビゲーション対象ページの URL パターン（パス部分のみ） */
-const NAV_PATH_PATTERNS = [
-  /\/pull\/\d+/,                           // GitHub PR 詳細
+/** DevOps の URL パターン（パス部分のみ）。未知のホストではこれだけを対象にする。 */
+const DEVOPS_PATH_PATTERNS = [
   /\/_git\/[^/]+\/pullrequest\/\d+/i,       // Azure DevOps PR 詳細
-  /\/pulls\b/,                             // GitHub PR 一覧
   /\/_git\/[^/]+\/pullrequests\b/i,         // Azure DevOps PR 一覧
+];
+
+/** 既知ドメインのナビゲーション対象ページの URL パターン（パス部分のみ） */
+const NAV_PATH_PATTERNS = [
+  ...DEVOPS_PATH_PATTERNS,
+  /\/pull\/\d+/,                           // GitHub PR 詳細
+  /^\/(?:[^/]+\/[^/]+\/)?pulls(?:\/|$)/,    // GitHub PR 一覧
   /\/codesuite\/codecommit\/repositories\/[^/]+\/pull-requests\/\d+/i, // AWS CodeCommit PR 詳細
   /\/stream\.aspx/i,                        // SharePoint Stream (Teams 会議録画)
 ];
@@ -35,7 +40,8 @@ const NAV_PATH_PATTERNS = [
 function isTargetPageUrl(url) {
   try {
     const u = new URL(url);
-    return NAV_PATH_PATTERNS.some((re) => re.test(u.pathname));
+    const patterns = isKnownDomain(url) ? NAV_PATH_PATTERNS : DEVOPS_PATH_PATTERNS;
+    return patterns.some((re) => re.test(u.pathname));
   } catch {
     return false;
   }
@@ -110,14 +116,26 @@ function extractorFileForUrl(url) {
 }
 
 /**
+ * 権限の origin パターンを作る。Firefox の match pattern はポート番号を指定できない。
+ * ⚠️ 同期必須: popup/popup.js の originPattern と同じ定義を保つ。
+ * @param {string} url
+ * @returns {string}
+ */
+function originPattern(url) {
+  const u = new URL(url);
+  return chrome.runtime.getURL('').startsWith('moz-extension:')
+    ? `https://${u.hostname}/*`
+    : `${u.origin}/*`;
+}
+
+/**
  * 指定 URL のオリジンに対して host_permissions が付与されているか確認
  * @param {string} url
  * @returns {Promise<boolean>}
  */
 async function hasOriginPermission(url) {
   try {
-    const origin = new URL(url).origin + '/*';
-    return await chrome.permissions.contains({ origins: [origin] });
+    return await chrome.permissions.contains({ origins: [originPattern(url)] });
   } catch {
     return false;
   }
@@ -210,8 +228,11 @@ async function clearBadge(tabId) {
  * コンテンツスクリプトを動的に注入する（カスタムドメイン DevOps 対応）
  * @param {number} tabId
  * @param {string} url - パーミッション確認用
+ * @returns {Promise<boolean>} 注入済みになったら true
  */
 async function injectContentScripts(tabId, url) {
+  // 任意権限は https だけなので、それ以外では許可を促すバッジを出さない。
+  const canRequestPermission = !!url?.startsWith('https:');
   // カスタムドメインで host_permissions が無い場合、注入は失敗する。
   // ユーザーに分かるようバッジで通知し、popup 経由で許可を要求する。
   //
@@ -222,8 +243,8 @@ async function injectContentScripts(tabId, url) {
   // sendMessage 失敗時の動的注入リカバリ経路が no-op 化してしまうのを防ぐ。
   const isCustomDomain = url && !isKnownDomain(url);
   if (isCustomDomain && !(await hasOriginPermission(url))) {
-    await showNeedPermissionBadge(tabId);
-    return;
+    if (canRequestPermission) await showNeedPermissionBadge(tabId);
+    return false;
   }
 
   // セキュリティ: カスタムドメインで権限はあっても、必ず DevOps シグナル検証してから注入する。
@@ -231,7 +252,7 @@ async function injectContentScripts(tabId, url) {
   // 持つ非 DevOps ページが作られた場合の注入バイパス攻撃を防止。
   if (isCustomDomain && !(await verifyAzureDevOpsInTab(tabId))) {
     console.debug('[ReviewForMD] Skip injection: not a verified Azure DevOps page');
-    return;
+    return false;
   }
 
   try {
@@ -243,7 +264,7 @@ async function injectContentScripts(tabId, url) {
 
     if (results?.[0]?.result === true) {
       await clearBadge(tabId);
-      return; // 既に注入済み
+      return true; // 既に注入済み
     }
 
     // CSS 注入
@@ -271,19 +292,22 @@ async function injectContentScripts(tabId, url) {
       ],
     });
     await clearBadge(tabId);
+    return true;
   } catch (e) {
     // 想定外のエラー（パーミッションは事前チェック済みなのでこちらは別の理由）
     console.debug('[ReviewForMD] Injection failed:', e?.message || e);
     // 念のためバッジ表示（ユーザーに状況を見せる）
-    await showNeedPermissionBadge(tabId);
+    if (canRequestPermission) await showNeedPermissionBadge(tabId);
+    return false;
   }
 }
 
 // ── webNavigation によるSPA遷移検出 ──
 
 /**
- * onHistoryStateUpdated と onCompleted の重複発火ガード。
+ * onHistoryStateUpdated の重複発火ガード。
  * 同一タブ・同一 URL に対して短時間内に複数回 inject が走るのを抑止する。
+ * onCompleted には掛けない（DOM 描画前の検証失敗の直後でも、読み込み完了時に必ず再試行する）。
  * MV3 SW は短命 (idle 30s) のため完全な永続化はできないが、1 ナビゲーションの範囲では有効。
  */
 const _recentInjection = new Map(); // tabId → { url, ts }
@@ -308,7 +332,7 @@ const NAV_URL_FILTERS = {
   url: [
     { urlMatches: '.*/pull/\\d+.*' },                  // GitHub PR 詳細
     { urlMatches: '.*/_git/[^/]+/pull[Rr]equest/\\d+.*' }, // Azure DevOps PR 詳細
-    { urlMatches: '.*/pulls(/.*|\\?.*)?$' },            // GitHub PR 一覧
+    { urlMatches: '^https?://[^/]+/([^/?#]+/[^/?#]+/)?pulls([/?#].*)?$' }, // GitHub PR 一覧
     { urlMatches: '.*/_git/[^/]+/pullrequests(\\?.*)?$' }, // Azure DevOps PR 一覧
     { urlMatches: '.*/codesuite/codecommit/repositories/[^/]+/pull-requests/\\d+.*' }, // AWS CodeCommit PR 詳細
     { urlMatches: '.*/[Ss]tream\\.aspx.*' },            // SharePoint Stream
@@ -336,7 +360,7 @@ chrome.webNavigation.onHistoryStateUpdated.addListener(async (details) => {
     }
   } else {
     // カスタムドメイン → 動的注入
-    // onCompleted と同じ debounce ガードを適用（SPA ナビで両イベントが連続発火するケース対策）
+    // History API の連続呼び出しで何度も注入しないよう間引く
     if (!_shouldInject(details.tabId, details.url)) return;
     await injectContentScripts(details.tabId, details.url);
   }
@@ -347,10 +371,7 @@ chrome.webNavigation.onCompleted.addListener((details) => {
   if (details.frameId !== 0) return;
   if (!isTargetPageUrl(details.url)) return;
   if (isKnownDomain(details.url)) return;
-  // onHistoryStateUpdated と連続発火するときの二重注入を短時間 debounce で抑止。
-  // injectContentScripts 内にも既に「注入済みか」チェックはあるが、
-  // そこへの executeScript 自体が 1 RTT かかるので入口でスキップする方が軽い。
-  if (!_shouldInject(details.tabId, details.url)) return;
+  // onHistoryStateUpdated と重なって二重に注入されても、各ファイルの再実行防止で無害。
   injectContentScripts(details.tabId, details.url);
 }, NAV_URL_FILTERS);
 
@@ -387,7 +408,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
     const url = sender.tab?.url ?? msg.url;
-    injectContentScripts(tabId, url).then(() => sendResponse({ ok: true }));
+    injectContentScripts(tabId, url).then((ok) => sendResponse({ ok }));
     return true; // 非同期 sendResponse
   }
 });

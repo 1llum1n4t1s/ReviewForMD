@@ -35,38 +35,6 @@
   outline-offset: 1px;
 }
 
-/* MDでダウンロード (メイン) ボタン */
-.rfmd-btn.rfmd-btn--primary {
-  background: #2da44e;
-  color: #ffffff;
-  border-color: #2da44e;
-}
-
-.rfmd-btn.rfmd-btn--primary:hover {
-  background: #218838;
-  border-color: #218838;
-}
-
-.rfmd-btn.rfmd-btn--primary:active {
-  background: #1a7f37;
-}
-
-/* コピー成功フィードバック（詳細度を上げて !important を排除） */
-.rfmd-btn.rfmd-btn--success,
-.rfmd-btn.rfmd-btn--success:hover {
-  background: #1a7f37;
-  color: #ffffff;
-  border-color: #1a7f37;
-}
-
-/* コピー失敗フィードバック */
-.rfmd-btn.rfmd-btn--error,
-.rfmd-btn.rfmd-btn--error:hover {
-  background: #cf222e;
-  color: #ffffff;
-  border-color: #cf222e;
-}
-
 /* アイコン */
 .rfmd-btn-icon {
   width: 14px;
@@ -152,33 +120,6 @@ body[data-theme="dark"] .rfmd-btn:hover,
   border-color: #6e6e6e;
 }
 
-/* primary ボタンはダークモードでも緑/青のまま維持 */
-[data-color-mode="dark"] .rfmd-btn.rfmd-btn--primary,
-html.dark .rfmd-btn.rfmd-btn--primary {
-  background: #2da44e;
-  color: #ffffff;
-  border-color: #2da44e;
-}
-
-[data-color-mode="dark"] .rfmd-btn.rfmd-btn--primary:hover,
-html.dark .rfmd-btn.rfmd-btn--primary:hover {
-  background: #218838;
-  border-color: #218838;
-}
-
-.vss-PlatformCore--theme-dark .rfmd-btn.rfmd-btn--primary,
-body[data-theme="dark"] .rfmd-btn.rfmd-btn--primary {
-  background: #0078d4;
-  color: #ffffff;
-  border-color: #0078d4;
-}
-
-.vss-PlatformCore--theme-dark .rfmd-btn.rfmd-btn--primary:hover,
-body[data-theme="dark"] .rfmd-btn.rfmd-btn--primary:hover {
-  background: #106ebe;
-  border-color: #106ebe;
-}
-
 /* ダークモードでのフォーカスリング */
 [data-color-mode="dark"] .rfmd-btn:focus-visible,
 html.dark .rfmd-btn:focus-visible,
@@ -200,20 +141,23 @@ body[data-theme="dark"] .rfmd-btn:focus-visible {
     border-color: #8b949e;
   }
 
-  [data-color-mode="auto"] .rfmd-btn.rfmd-btn--primary {
-    background: #2da44e;
-    color: #ffffff;
-    border-color: #2da44e;
-  }
-
-  [data-color-mode="auto"] .rfmd-btn.rfmd-btn--primary:hover {
-    background: #218838;
-    border-color: #218838;
-  }
-
   [data-color-mode="auto"] .rfmd-btn:focus-visible {
     outline-color: #58a6ff;
   }
+}
+
+/* ── 成功・失敗フィードバック ──
+   テーマ別・DevOps 行の指定（詳細度 (0,4,0) 以下）に勝つよう、(0,4,0) にして後ろに置く。 */
+.rfmd-list-btn-wrap > .rfmd-btn.rfmd-btn--success[data-rfmd] {
+  background: #1a7f37;
+  color: #ffffff;
+  border-color: #1a7f37;
+}
+
+.rfmd-list-btn-wrap > .rfmd-btn.rfmd-btn--error[data-rfmd] {
+  background: #cf222e;
+  color: #ffffff;
+  border-color: #cf222e;
 }
 
 

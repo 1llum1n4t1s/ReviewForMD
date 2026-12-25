@@ -59,9 +59,11 @@
         "https://github.com/pulls",
         "https://github.com/pulls?*",
         "https://github.com/pulls/*",
+        "https://github.com/*/pulls/*",
         "https://*.github.com/*/pull/*",
         "https://*.github.com/*/pulls",
-        "https://*.github.com/*/pulls?*"
+        "https://*.github.com/*/pulls?*",
+        "https://*.github.com/*/pulls/*"
       ],
       "js": [
         "src/shared/ui-localizer.js",
@@ -85,7 +87,11 @@
         "https://*.visualstudio.com/*/_git/*/pullrequest/*",
         "https://*.visualstudio.com/*/_git/*/pullRequest/*",
         "https://*.visualstudio.com/*/_git/*/pullrequests",
-        "https://*.visualstudio.com/*/_git/*/pullrequests?*"
+        "https://*.visualstudio.com/*/_git/*/pullrequests?*",
+        "https://*.visualstudio.com/_git/*/pullrequest/*",
+        "https://*.visualstudio.com/_git/*/pullRequest/*",
+        "https://*.visualstudio.com/_git/*/pullrequests",
+        "https://*.visualstudio.com/_git/*/pullrequests?*"
       ],
       "js": [
         "src/shared/ui-localizer.js",

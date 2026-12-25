@@ -42,14 +42,11 @@
   /** @type {'detail'|'list'|null} */
   let _currentPageType = null;
   let _debounceTimer = null;
+  let _retryTimer = null;
   /** @type {MutationObserver|null} */
   let _observer = null;
 
-  /**
-   * SPA 遷移で PR ページから離れた際のクリーンアップ。
-   * 古い MutationObserver が非 PR ページでボタンを再注入するのを防ぐ。
-   */
-  function _cleanup() {
+  function _stopObserver() {
     if (_observer) {
       _observer.disconnect();
       _observer = null;
@@ -58,6 +55,22 @@
       clearTimeout(_debounceTimer);
       _debounceTimer = null;
     }
+  }
+
+  function _clearRetry() {
+    if (_retryTimer) {
+      clearTimeout(_retryTimer);
+      _retryTimer = null;
+    }
+  }
+
+  /**
+   * SPA 遷移で PR ページから離れた際のクリーンアップ。
+   * 古い MutationObserver が非 PR ページでボタンを再注入するのを防ぐ。
+   */
+  function _cleanup() {
+    _stopObserver();
+    _clearRetry();
     // ButtonInjector.cleanup() を先に呼ぶ。
     // cleanup() 内部で querySelectorAll('[data-rfmd]') を使ってタイマー参照を回収するため、
     // DOM 要素を削除する前に実行する必要がある（逆順にすると 0 件ヒットになる）。
@@ -92,6 +105,7 @@
    * メイン初期化処理
    */
   function init() {
+    _clearRetry();
     // PR 詳細ページを検出
     let siteType = SiteDetector.detect();
     let pageType = 'detail';
@@ -110,7 +124,7 @@
       }
       if (_retries < MAX_RETRIES) {
         _retries++;
-        setTimeout(init, RETRY_INTERVAL);
+        _retryTimer = setTimeout(init, RETRY_INTERVAL);
       } else {
         console.info('[ReviewForMD] Site detection failed after max retries.');
       }
@@ -134,15 +148,19 @@
       }
       // 一覧は SPA で行が遅延描画されるため DOM 変更を監視して再注入する
       _startObserver(siteType);
-    } else if (siteType === SiteDetector.SiteType.SHAREPOINT_TEAMS) {
-      // SharePoint は再生中に発生する fetch から ID を捕捉する main world フックを
-      // 早めに仕込んでおく必要があるため、ボタンは出さないが checkAvailability を
-      // 一度だけ走らせてフックを注入する（popup を開く前から ID 捕捉を有効化）。
-      try {
-        if (typeof SharePointExtractor !== 'undefined') {
-          SharePointExtractor.checkAvailability();
-        }
-      } catch { /* 拡張コンテキスト無効化時は黙殺 */ }
+    } else {
+      // 詳細ページでは一覧用の監視を止める（一覧へ戻れば張り直す）
+      _stopObserver();
+      if (siteType === SiteDetector.SiteType.SHAREPOINT_TEAMS) {
+        // SharePoint は再生中に発生する fetch から ID を捕捉する main world フックを
+        // 早めに仕込んでおく必要があるため、ボタンは出さないが checkAvailability を
+        // 一度だけ走らせてフックを注入する（popup を開く前から ID 捕捉を有効化）。
+        try {
+          if (typeof SharePointExtractor !== 'undefined') {
+            SharePointExtractor.checkAvailability();
+          }
+        } catch { /* 拡張コンテキスト無効化時は黙殺 */ }
+      }
     }
     // 詳細ページ（GitHub/DevOps/SharePoint/Teams）は popup 主導のため Observer 不要。
   }
@@ -223,19 +241,17 @@
   function _watchNavigation() {
     let _reinitTimer = null;
     const reinit = () => {
+      // Teams は同じ URL のまま pushState/replaceState で会話が切り替わる場合がある。
+      // 収集が新しい会話を取り込まないよう、通知を受けた時点で同期的に破棄する。
+      // サイト検出の成否に関係なく popup から収集できるため、_currentSiteType は見ない。
+      try {
+        if (typeof TeamsExtractor !== 'undefined' && TeamsExtractor.reset) {
+          TeamsExtractor.reset();
+        }
+      } catch { /* 拡張コンテキスト無効化時は黙殺 */ }
       if (_reinitTimer) clearTimeout(_reinitTimer);
       _reinitTimer = setTimeout(() => {
         _reinitTimer = null;
-        // Teams は同じ URL のまま pushState/replaceState で会話が切り替わる場合がある。
-        // ナビゲーション通知を受けた時点で旧会話の収集結果とオーバーレイを破棄し、
-        // 次の init() が同じ siteType を返しても状態を持ち越さない。
-        if (_currentSiteType === SiteDetector.SiteType.TEAMS_CHAT) {
-          try {
-            if (typeof TeamsExtractor !== 'undefined' && TeamsExtractor.reset) {
-              TeamsExtractor.reset();
-            }
-          } catch { /* 拡張コンテキスト無効化時は黙殺 */ }
-        }
         _retries = 0;
         Localizer.ready.then(init);
       }, NAV_REINIT_DEBOUNCE_MS);
@@ -305,9 +321,7 @@
   /**
    * main world にナビゲーションフックスクリプトを注入する。
    * SharePoint Stream は通常 SPA push/replace を行わずクエリパラメータでも
-   * フルロードに近い挙動になるため、navigation_hook は不要。
-   * かつ navigation_hook.js は web_accessible_resources で SharePoint ホストを
-   * 許可していないため、注入すると ERR_BLOCKED_BY_CLIENT が発生してしまう。
+   * フルロードに近い挙動になるため、navigation_hook は注入しない。
    *
    * このメソッドは _watchNavigation() の段階（_currentSiteType 未設定）で
    * 呼ばれるため、ホスト名から直接 SharePoint かどうか判定する。

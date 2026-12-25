@@ -47,7 +47,7 @@ var ButtonInjector = ButtonInjector || (() => {
   }
 
   /**
-   * 一覧行ボタンのコピー/ダウンロード完了フィードバック表示。
+   * 一覧行ボタンのダウンロード完了フィードバック表示。
    * busy フラグは呼び出し側で既に '1' に立てられている前提。
    */
   function _showFeedback(btn, success) {
@@ -56,15 +56,10 @@ var ButtonInjector = ButtonInjector || (() => {
       btn._rfmdTimer = null;
     }
 
-    const isDownload = btn.dataset.rfmdAction === 'download';
     const cls = success ? 'rfmd-btn--success' : 'rfmd-btn--error';
     const text = success
-      ? (isDownload
-        ? Localizer.t('listFeedbackDownloadDone', undefined, 'Download complete')
-        : Localizer.t('listFeedbackCopyDone', undefined, 'Copy complete'))
-      : (isDownload
-        ? Localizer.t('listFeedbackDownloadFailed', undefined, 'Download failed')
-        : Localizer.t('listFeedbackCopyFailed', undefined, 'Copy failed'));
+      ? Localizer.t('listFeedbackDownloadDone', undefined, 'Download complete')
+      : Localizer.t('listFeedbackDownloadFailed', undefined, 'Download failed');
 
     btn.classList.add(cls);
     _setButtonContent(btn, success ? CHECK_ICON_SVG : null, text);
@@ -72,10 +67,7 @@ var ButtonInjector = ButtonInjector || (() => {
     _resultStatus().textContent = `${btn.title}: ${text}`;
 
     btn._rfmdTimer = setTimeout(() => {
-      if (!btn.isConnected) {
-        btn._rfmdTimer = null;
-        return;
-      }
+      // 一時的に DOM から外れていても、再接続後に押せるよう必ず戻す
       btn.classList.remove(cls);
       // 生成時に保持した元のアイコン/テキストで復元する
       _setButtonContent(btn, btn._rfmdIcon, btn._rfmdText);
@@ -97,18 +89,18 @@ var ButtonInjector = ButtonInjector || (() => {
       status.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0';
       document.body.appendChild(status);
     }
+    // 表示言語は切り替わるため、呼ぶたびに合わせる
+    if (Localizer.code) status.lang = Localizer.toTag(Localizer.code);
+    else status.removeAttribute('lang');
     return status;
   }
 
   /**
    * ボタン生成ファクトリ（現状の利用箇所は一覧ページの行ボタンのみ）。
-   * action='download' の extractFn は次のいずれかを返す:
-   *   - { title, markdown }           → {title}.md として保存
-   *   - { text, filename, mimeType? } → filename そのままで保存
-   *   - { blob, filename }            → Blob をそのまま保存（binary 等）
+   * extractFn が返す { title, markdown } を {title}.md として保存する。
    * @returns {HTMLButtonElement}
    */
-  function _createButton({ className, dataRfmd, iconSvg, text, title, action = 'copy', extractFn }) {
+  function _createButton({ className, dataRfmd, iconSvg, text, title, extractFn }) {
     _resultStatus(); // 操作より前に通知領域を接続しておく。
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -123,7 +115,6 @@ var ButtonInjector = ButtonInjector || (() => {
     btn._rfmdText = text;
     _setButtonContent(btn, iconSvg, text);
     btn.dataset.rfmdBusy = '0';
-    if (action === 'download') btn.dataset.rfmdAction = 'download';
     btn.title = title;
 
     btn.addEventListener('click', async (e) => {
@@ -135,16 +126,8 @@ var ButtonInjector = ButtonInjector || (() => {
       _resultStatus().textContent = '';
       try {
         const result = await Promise.resolve(extractFn());
-        let ok;
-        if (action === 'download') {
-          // 現状の唯一の利用箇所は PR 一覧の行ボタンで、extractFn は {title, markdown} を返す。
-          // VTT 等の binary・text 保存は popup の runAction 経路が担うため、ここは .md 保存のみ。
-          const filename = _sanitizeFilename(result.title) + '.md';
-          ok = RfmdClipboard.download(result.markdown, filename);
-        } else {
-          ok = await RfmdClipboard.copy(result);
-        }
-        _showFeedback(btn, ok);
+        const filename = _sanitizeFilename(result.title) + '.md';
+        _showFeedback(btn, RfmdClipboard.download(result.markdown, filename));
       } catch (err) {
         console.error('[ReviewForMD]', err);
         _showFeedback(btn, false);
@@ -197,7 +180,8 @@ var ButtonInjector = ButtonInjector || (() => {
     if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i.test(s)) {
       s = '_' + s;
     }
-    if (s.length > 200) s = s.slice(0, 200).trim();
+    // 上限位置がサロゲートペアの途中なら、その文字ごと落とす
+    if (s.length > 200) s = s.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '').trim();
     return s || 'pullrequest';
   }
 
@@ -219,29 +203,60 @@ var ButtonInjector = ButtonInjector || (() => {
 
   /* ── PR 一覧ページ用ボタン注入（ページ側に残す唯一の埋め込み）─────── */
 
+  /** GitHub の一覧行が指す PR の URL。PR として読めなければ空文字。 */
+  function _githubRowPrUrl(row) {
+    const link =
+      row.querySelector('a[data-hovercard-type="pull_request"]') ||
+      row.querySelector('a[id^="issue_"]') ||
+      row.querySelector('a[href*="/pull/"]');
+    const url = link?.href || '';
+    return /\/pull\/\d+/.test(url) ? url : '';
+  }
+
+  /** DevOps の一覧行が指す PR の URL。PR として読めなければ空文字。 */
+  function _devOpsRowPrUrl(row) {
+    const url = row.href || '';
+    return /\/pullrequest\/\d+/i.test(url) ? url : '';
+  }
+
+  /** 行は SPA で再利用されるため、URL は注入時でなくクリック時に読む。 */
+  function _extractRow(row, readUrl, extractor) {
+    const url = readUrl(row);
+    if (!url) throw new Error('Could not read the PR URL from the list row');
+    return extractor.extractByPrUrl(url);
+  }
+
+  /**
+   * 行に自分で生成したボタンがあるか。
+   * DOM の複製（ページキャッシュの復元など）はリスナーを持たないので取り除く。
+   */
+  function _hasOwnButton(row) {
+    let found = false;
+    row.querySelectorAll('[data-rfmd="list-dl"]').forEach((el) => {
+      if (el._rfmdText !== undefined) found = true;
+      else (el.closest('.rfmd-list-btn-wrap') || el).remove();
+    });
+    return found;
+  }
+
   function _injectGitHubList() {
     if (typeof GitHubExtractor === 'undefined') return;
-    const prRows = document.querySelectorAll('.js-issue-row, [data-testid="list-view-item"]');
+    // 末尾は React 版の一覧。行に目印の属性が無いため、題名リンクから行を特定する。
+    const prRows = document.querySelectorAll(
+      '.js-issue-row, [data-testid="list-view-item"], li:has(a[data-testid="listitem-title-link"])'
+    );
 
     prRows.forEach((row) => {
-      if (row.querySelector('[data-rfmd="list-dl"]')) return;
-
-      const link =
-        row.querySelector('a[data-hovercard-type="pull_request"]') ||
-        row.querySelector('a[id^="issue_"]') ||
-        row.querySelector('a[href*="/pull/"]');
-      if (!link) return;
-      const prUrl = link.href;
-      if (!prUrl || !/\/pull\/\d+/.test(prUrl)) return;
+      if (_hasOwnButton(row)) return;
+      if (!_githubRowPrUrl(row)) return;
 
       const btn = _createButton({
         className: 'rfmd-btn rfmd-btn--sm',
         dataRfmd: 'list-dl',
-        action: 'download',
         iconSvg: DOWNLOAD_ICON_SVG,
         text: _downloadText(),
         title: Localizer.t('listButtonTitle', undefined, 'Download this PR as a Markdown file'),
-        extractFn: () => GitHubExtractor.extractByPrUrl(prUrl),
+        extractFn: () => _extractRow(row, _githubRowPrUrl, GitHubExtractor),
       });
 
       const wrap = document.createElement('span');
@@ -249,7 +264,8 @@ var ButtonInjector = ButtonInjector || (() => {
       wrap.appendChild(btn);
 
       const contentArea = row.querySelector('.flex-auto.min-width-0') ||
-        row.querySelector('.d-flex.mt-1') || row;
+        row.querySelector('.d-flex.mt-1') ||
+        row.querySelector('[data-listview-item-title-container]') || row;
       contentArea.appendChild(wrap);
     });
   }
@@ -259,18 +275,16 @@ var ButtonInjector = ButtonInjector || (() => {
     const prRows = document.querySelectorAll('a.bolt-table-row, a.bolt-list-row');
 
     prRows.forEach((row) => {
-      const prUrl = row.href;
-      if (!prUrl || !/\/pullrequest\/\d+/i.test(prUrl)) return;
-      if (row.querySelector('[data-rfmd="list-dl"]')) return;
+      if (!_devOpsRowPrUrl(row)) return;
+      if (_hasOwnButton(row)) return;
 
       const btn = _createButton({
         className: 'rfmd-btn rfmd-btn--sm',
         dataRfmd: 'list-dl',
-        action: 'download',
         iconSvg: DOWNLOAD_ICON_SVG,
         text: _downloadText(),
         title: Localizer.t('listButtonTitle', undefined, 'Download this PR as a Markdown file'),
-        extractFn: () => DevOpsExtractor.extractByPrUrl(prUrl),
+        extractFn: () => _extractRow(row, _devOpsRowPrUrl, DevOpsExtractor),
       });
 
       const wrap = document.createElement('span');
@@ -363,8 +377,11 @@ var ButtonInjector = ButtonInjector || (() => {
   async function runAction({ kind, mode, monthsAgo }) {
     const startHref = location.href;
     const generation = _actionGeneration;
+    let pageExtractor = null;
     const requireSamePage = () => {
-      if (location.href !== startHref || generation !== _actionGeneration) {
+      // 抽出自体が URL を変えるサイトは、Extractor が同一ページかを判断する
+      const samePage = pageExtractor?.isSamePage?.(startHref, location.href) ?? (startHref === location.href);
+      if (!samePage || generation !== _actionGeneration) {
         throw new Error(Localizer.t('errorPageSwitchedAction', undefined, 'The page changed during extraction. Run it again on the current page.'));
       }
     };
@@ -374,6 +391,7 @@ var ButtonInjector = ButtonInjector || (() => {
         const siteType = SiteDetector.detect();
         const extractor = _getExtractor(siteType);
         if (!extractor) return { ok: false, error: Localizer.t('errorExtractorPr', undefined, 'The extractor for this PR page was not found') };
+        pageExtractor = extractor;
         const title = extractor.getTitle();
         const markdown = await extractor.extractAll();
         requireSamePage();

@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "Download complete"
   },
-  "listFeedbackCopyDone": {
-    "message": "Copy complete"
-  },
   "listFeedbackDownloadFailed": {
     "message": "Download failed"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "Copy failed"
   },
   "teamsOverlayTitle": {
     "message": "Collecting Teams chat"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "Could not extract any messages (the Teams layout may have changed)."
   },
+  "teamsErrorInterrupted": {
+    "message": "Collection stopped before any messages were captured (it was stopped, or the chat view was closed or redrawn). Please try again."
+  },
   "teamsErrorCollect": {
     "message": "An error occurred while collecting: $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "The collection time limit was reached, so the history for the selected period is only partial."
+  },
+  "teamsNoteScrollerLost": {
+    "message": "The chat view was closed or redrawn during collection, so the history for the selected period is only partial."
   },
   "teamsNoteMessageLimit": {
     "message": "The message count limit was reached, so the history for the selected period is only partial."

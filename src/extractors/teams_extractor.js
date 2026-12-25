@@ -245,6 +245,28 @@ var TeamsExtractor = TeamsExtractor || (() => {
     return _qsFirst(el, SELECTORS.body) || el;
   }
 
+  /** 4桁の年と月日を含む日付表記（数字区切り / 英語の月名）。 */
+  const TITLE_DATE_PATTERNS = [
+    /(?<!\d)\d{4}([-/.])\d{1,2}\1\d{1,2}(?!\d)/,
+    /(?<!\d)\d{1,2}([-/.])\d{1,2}\1\d{4}(?!\d)/,
+    /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)/i,
+    /(?<!\d)\d{1,2}[\s-]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?[\s-]+\d{4}(?!\d)/i,
+  ];
+  /** Date.parse が解釈できない日本語表記。ファイル名などを拾わないよう全体一致に限る。 */
+  const TITLE_DATE_JA =
+    /^\s*(\d{4})年\s*(\d{1,2})月\s*(\d{1,2})日(?:\s*[(（][日月火水木金土](?:曜日?)?[)）]|\s*[日月火水木金土]曜日)?(?:\s*(午前|午後)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*$/;
+
+  /** title 属性値が日付なら epoch ms、そうでなければ NaN（"Like 3" 等も Date.parse は通すため形式で絞る）。 */
+  function _parseTitleDate(raw) {
+    const ja = raw.match(TITLE_DATE_JA);
+    if (ja) {
+      const [, y, mo, d, half, h = '0', mi = '0', sec = '0'] = ja;
+      const hour = half ? (Number(h) % 12) + (half === '午後' ? 12 : 0) : Number(h);
+      return new Date(Number(y), Number(mo) - 1, Number(d), hour, Number(mi), Number(sec)).getTime();
+    }
+    return TITLE_DATE_PATTERNS.some((re) => re.test(raw)) ? Date.parse(raw) : NaN;
+  }
+
   /**
    * メッセージの送信日時を取る。
    * @returns {{raw:string, ms:number, precise:boolean}}
@@ -265,7 +287,7 @@ var TeamsExtractor = TeamsExtractor || (() => {
     const titled = el.querySelectorAll('[title]');
     for (const node of titled) {
       const raw = node.getAttribute('title') || '';
-      const ms = Date.parse(raw);
+      const ms = _parseTitleDate(raw);
       if (!Number.isNaN(ms)) return { raw, ms, precise: false };
     }
     return { raw: '', ms: NaN, precise: false };
@@ -338,14 +360,20 @@ var TeamsExtractor = TeamsExtractor || (() => {
 
     // ファイルカード（本文とは別枠のファイル）。body-level セレクタがマッチした場合は
     // カードが body の兄弟（row 配下）にあるため、row らしき祖先まで広げて探す。
-    const cards = _qsAllFirst(_messageRow(messageEl), SELECTORS.fileCard);
+    const cardSelector = SELECTORS.fileCard.join(',');
+    const cards = _messageRow(messageEl).querySelectorAll(cardSelector);
+    const seenHrefs = new Set();
     cards.forEach((a) => {
       const href = a.getAttribute('href') || '';
-      if (!href) return;
+      if (!href || seenHrefs.has(href)) return;
+      seenHrefs.add(href);
       const name =
         (a.getAttribute('title') || a.textContent || '').replace(/\s+/g, ' ').trim() ||
         'file';
       list.push({ kind: 'file', name, url: href });
+    });
+    bodyClone.querySelectorAll(cardSelector).forEach((a) => {
+      if (a.getAttribute('href')) a.remove();
     });
 
     return list;
@@ -405,12 +433,8 @@ var TeamsExtractor = TeamsExtractor || (() => {
     // round が大きいほど古い。-(round*STRIDE)+domIndex で「古い round ほど小さい値」かつ
     // 「同一 viewport 内は DOM 順（古→新）で増加」になり、昇順ソートで時系列に並ぶ。
     const seqKey = -(round * FALLBACK_ROUND_STRIDE) + domIndex;
-    // 主キー: mid(numeric) → timestamp(ms) → seqKey の優先。
-    const sortKey = !Number.isNaN(numeric)
-      ? numeric
-      : !Number.isNaN(ts.ms)
-        ? ts.ms
-        : seqKey;
+    // 主キー: mid(numeric) → timestamp(ms)。どちらも無ければ NaN とし、_finalize で隣の行から補う。
+    const sortKey = !Number.isNaN(numeric) ? numeric : ts.ms;
 
     return {
       id,
@@ -468,6 +492,11 @@ var TeamsExtractor = TeamsExtractor || (() => {
     return reachedCutoff;
   }
 
+  /** 再描画やタブ切替でスクロール要素が外れた／非表示になった（以後のスクロール結果を信用できない）。 */
+  function _isScrollerLost(scroller) {
+    return !scroller.isConnected || scroller.clientHeight === 0;
+  }
+
   /**
    * 下端から上端まで段階的にスクロールしながらメッセージを収集する。
    * 中止（_cancelRequested / _discarded）・遡り打ち切り（sinceMs）・進捗通知（onProgress）に対応。
@@ -511,6 +540,7 @@ var TeamsExtractor = TeamsExtractor || (() => {
     // wait 中に会話切替が起きたら初回 capture もスキップ（ループ内 wait の guard と同様。
     // スキップ後は直後の while 先頭 guard が startHref 不一致で即 break する）。
     if (location.href === startHref && !_discarded) {
+      if (_isScrollerLost(scroller)) return finish(_cancelRequested ? 'user-stopped' : 'scroller-lost');
       const hit = _captureInto(map, roundRef, sinceMs);
       reportProgress();
       if (hit) return finish('cutoff'); // 最新分が既に期間外
@@ -541,6 +571,7 @@ var TeamsExtractor = TeamsExtractor || (() => {
         await _delay(LOAD_WAIT_MS);
         // wait 中に会話切替/中止が起きると新会話の DOM 混入や無駄処理になるため、capture 前に再チェック
         if (location.href !== startHref || _discarded) break;
+        if (_isScrollerLost(scroller)) { stopReason = _cancelRequested ? 'user-stopped' : 'scroller-lost'; break; }
         const hit = _captureInto(map, roundRef, sinceMs);
         reportProgress();
         if (hit) { stopReason = 'cutoff'; break; } // 期間基準に到達 → 遡り終了
@@ -557,6 +588,7 @@ var TeamsExtractor = TeamsExtractor || (() => {
         await _delay(STEP_WAIT_MS);
         // wait 中に会話切替/中止が起きると新会話の DOM 混入や無駄処理になるため、capture 前に再チェック
         if (location.href !== startHref || _discarded) break;
+        if (_isScrollerLost(scroller)) { stopReason = _cancelRequested ? 'user-stopped' : 'scroller-lost'; break; }
         const hit = _captureInto(map, roundRef, sinceMs);
         reportProgress();
         if (hit) { stopReason = 'cutoff'; break; } // 期間基準に到達 → 遡り終了
@@ -574,6 +606,7 @@ var TeamsExtractor = TeamsExtractor || (() => {
       'message-limit': Localizer.t('teamsNoteMessageLimit', undefined, 'The message count limit was reached, so the history for the selected period is only partial.'),
       'iteration-limit': Localizer.t('teamsNoteIterationLimit', undefined, 'The scroll count limit was reached, so the history for the selected period is only partial.'),
       'visible-only': Localizer.t('teamsNoteVisibleOnly', undefined, 'The scroll area could not be found, so only the history visible on screen was collected.'),
+      'scroller-lost': Localizer.t('teamsNoteScrollerLost', undefined, 'The chat view was closed or redrawn during collection, so the history for the selected period is only partial.'),
       'user-stopped': Localizer.t('teamsNoteUserStopped', undefined, 'You stopped with Save so far, so only the history collected so far is included.'),
     };
     return notes[reason] || '';
@@ -594,10 +627,19 @@ var TeamsExtractor = TeamsExtractor || (() => {
    */
   function _finalize(map, sinceMs) {
     const records = Array.from(map.values());
-    // 主キー sortKey、同値時は seqKey（収集順から復元した時系列）でタイブレーク。
+    // まず収集順（seqKey）に並べ、実キーを持たない行は直前の行（先頭側は直後の行）のキーで補う。
+    // 補完値 _orderKey は整列専用で、tsRaw / tsMs / tsPrecise には反映しない。
+    records.sort((a, b) => a.seqKey - b.seqKey);
+    const firstKeyed = records.find((r) => !Number.isNaN(r.sortKey));
+    let lastKey = firstKeyed ? firstKeyed.sortKey : 0;
+    for (const r of records) {
+      if (!Number.isNaN(r.sortKey)) lastKey = r.sortKey;
+      r._orderKey = lastKey;
+    }
+    // 主キー _orderKey、同値時は seqKey（収集順から復元した時系列）でタイブレーク。
     // 粗いタイムスタンプ（分単位）で複数メッセージが同じ ts.ms を持つとき、収集が下→上のため
     // 同分内が newest-before-oldest にならないよう、seqKey で chronological に整える。
-    records.sort((a, b) => (a.sortKey - b.sortKey) || (a.seqKey - b.seqKey));
+    records.sort((a, b) => (a._orderKey - b._orderKey) || (a.seqKey - b.seqKey));
     // 送信者と「判定用 ts(_effTs)」を時系列順に前方補完する。
     // _effTs は直前の信頼できる ts(time[datetime] 由来) を引き継ぐ＝連投の継続メッセージ
     // （名前も time も無い行）は先頭と同じ月に分類される。粗い title 由来 ts は判定に使わない。
@@ -657,7 +699,8 @@ var TeamsExtractor = TeamsExtractor || (() => {
     if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i.test(s)) {
       s = '_' + s; // Windows 予約名（button_injector の _sanitizeFilename と同方針）
     }
-    if (s.length > 120) s = s.slice(0, 120).trim();
+    const chars = Array.from(s); // サロゲートペアを分断しないようコードポイント単位で切る
+    if (chars.length > 120) s = chars.slice(0, 120).join('').trim();
     return s || fallback || 'item';
   }
 
@@ -716,7 +759,7 @@ var TeamsExtractor = TeamsExtractor || (() => {
 
     for (const r of records) {
       const ts = r.tsRaw
-        ? (typeof MarkdownBuilder !== 'undefined'
+        ? _escapeMdInline(typeof MarkdownBuilder !== 'undefined'
             ? MarkdownBuilder.formatTimestamp(r.tsRaw)
             : r.tsRaw)
         : '';
@@ -744,14 +787,17 @@ var TeamsExtractor = TeamsExtractor || (() => {
       }
       if (r.reactions.length) {
         // l10n-ignore: 生成する Markdown のリアクション行（生成物の文言は今回の対象外）
-        lines.push(`*リアクション: ${r.reactions.join(' / ')}*`);
+        lines.push(`*リアクション: ${r.reactions.map(_escapeMdInline).join(' / ')}*`);
         lines.push('');
       }
       lines.push('---');
       lines.push('');
     }
 
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+    const markdown = lines.join('\n');
+    return (typeof MarkdownBuilder !== 'undefined'
+      ? MarkdownBuilder.collapseBlankLines(markdown)
+      : markdown).trim() + '\n';
   }
 
   /* ── 進捗オーバーレイ（収集中にページ右下へ出すパネル）──────────── */
@@ -809,6 +855,8 @@ var TeamsExtractor = TeamsExtractor || (() => {
   function _buildOverlay({ title }) {
     _removeOverlay();
     const root = _el('div', 'rfmd-teams-overlay');
+    // ホストページの lang のままにならないよう、表示言語を付ける。
+    if (Localizer.code) root.lang = Localizer.toTag(Localizer.code);
 
     const head = _el('div', 'rfmd-teams-overlay__head');
     const spinner = _el('span', 'rfmd-teams-overlay__spinner');
@@ -1037,7 +1085,9 @@ var TeamsExtractor = TeamsExtractor || (() => {
           _overlayError(
             rawCount > 0
               ? Localizer.t('teamsErrorNoMessagesInPeriod', undefined, 'No messages in the selected period. Choose an earlier start month and try again.')
-              : Localizer.t('teamsErrorNoMessages', undefined, 'Could not extract any messages (the Teams layout may have changed).')
+              : stopReason === 'user-stopped' || stopReason === 'scroller-lost'
+                ? Localizer.t('teamsErrorInterrupted', undefined, 'Collection stopped before any messages were captured (it was stopped, or the chat view was closed or redrawn). Please try again.')
+                : Localizer.t('teamsErrorNoMessages', undefined, 'Could not extract any messages (the Teams layout may have changed).')
           );
           return;
         }

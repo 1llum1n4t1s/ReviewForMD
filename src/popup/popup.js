@@ -14,7 +14,7 @@
 /** PR パス判定用の正規表現（カスタムドメイン検出のフォールバックに使用） */
 const RE_GITHUB_HOST = /^https?:\/\/(www\.)?github\.com\//;
 const RE_GITHUB_PR = /\/pull\/\d+/;
-const RE_GITHUB_PR_LIST = /\/pulls(?:[/?#]|$)/;
+const RE_GITHUB_PR_LIST = /^https?:\/\/[^/]+\/(?:[^/?#]+\/[^/?#]+\/)?pulls(?:[/?#]|$)/;
 const RE_DEVOPS_HOST = /^https?:\/\/(dev\.azure\.com|[^/]+\.visualstudio\.com)\//;
 const RE_DEVOPS_PR = /\/_git\/[^/]+\/pullrequest\/\d+/i;
 const RE_DEVOPS_PR_LIST = /\/_git\/[^/]+\/pullrequests/i;
@@ -68,6 +68,17 @@ const _setNeedsPermission = (m) => _setStatus(m, 'needs-permission');
 
 function _setNote(msg) {
   document.getElementById('note').textContent = msg || '';
+}
+
+/** 画面に出さず、支援技術だけに通知する。 */
+function _announce(msg) {
+  document.getElementById('announce').textContent = msg || '';
+}
+
+/** 実行前にフォーカスがあったボタンへ戻す。利用者が別の場所へ移していたら奪わない。 */
+function _restoreFocus(btn, hadFocus) {
+  const active = document.activeElement;
+  if (hadFocus && (active === document.body || active === btn)) btn.focus({ preventScroll: true });
 }
 
 function _clearActions() {
@@ -191,8 +202,10 @@ async function _runAction(btn, kind, mode) {
   if (btn.disabled || _currentTabId == null) return;
   // 実行中はボタンに加えて期間 select も無効化する（操作の一貫性）。復帰も同じ集合を使う。
   const allBtns = document.querySelectorAll('#actions .pop-btn, #actions .pop-period__select');
+  const hadFocus = document.activeElement === btn;
   allBtns.forEach((b) => { b.disabled = true; });
   _setNote('');
+  _announce('');
 
   const isTeams = kind === 'teams-md';
   const labelEl = btn.querySelector('.pop-label');
@@ -218,7 +231,7 @@ async function _runAction(btn, kind, mode) {
       errMsg = res?.error || Localizer.t('popupErrorRunFailed', undefined, 'The action failed to run');
     } else if (res.started) {
       // Teams: 収集はページ側オーバーレイで継続する。popup は用済み（閉じても継続・中止可）。
-      _showStartedFeedback(btn, allBtns);
+      _showStartedFeedback(btn, allBtns, hadFocus);
       return;
     } else if (mode === 'copy') {
       success = await _copyToClipboard(res.text || '');
@@ -229,19 +242,19 @@ async function _runAction(btn, kind, mode) {
   } catch (e) {
     errMsg = e?.message || String(e);
     // コンテンツスクリプトが応答しない / 拡張更新で context 無効化（ページ再読込が必要）
-    if (/Receiving end does not exist|message port closed|context invalidated/i.test(errMsg)) {
+    if (/Receiving end does not exist|message (?:port|channel)(?: is)? closed|context invalidated/i.test(errMsg)) {
       errMsg = Localizer.t('popupErrorStalePage', undefined, 'The extension was updated or the page is out of date. Reload the page and try again.');
     }
   }
 
-  _showFeedback(btn, success, errMsg, allBtns);
+  _showFeedback(btn, success, errMsg, allBtns, hadFocus);
 }
 
 /**
  * Teams 収集の「開始しました」フィードバック。
  * 実際の収集・進捗・中止・保存はページ側オーバーレイが担うため、popup は案内だけ出す。
  */
-function _showStartedFeedback(btn, allBtns) {
+function _showStartedFeedback(btn, allBtns, hadFocus) {
   btn.classList.add('pop-btn--success');
   _setPopBtnContent(btn, ICON.check, Localizer.t('popupButtonStartedOnPage', undefined, 'Started on the page'));
   _setNote(Localizer.t('popupNoteTeamsStarted', undefined, 'Progress appears in the panel at the bottom right of the page. You can safely close this popup.'));
@@ -249,10 +262,11 @@ function _showStartedFeedback(btn, allBtns) {
     btn.classList.remove('pop-btn--success');
     _setPopBtnContent(btn, btn._origIcon, btn._origLabel);
     allBtns.forEach((b) => { b.disabled = false; });
+    _restoreFocus(btn, hadFocus);
   }, FEEDBACK_MS);
 }
 
-function _showFeedback(btn, success, errMsg, allBtns) {
+function _showFeedback(btn, success, errMsg, allBtns, hadFocus) {
   btn.classList.add(success ? 'pop-btn--success' : 'pop-btn--error');
   // 成功時はアイコンをチェックに化けさせる（達成感のマイクロインタラクション）。
   // 失敗時は元アイコンのまま色だけ警告色に。
@@ -262,11 +276,13 @@ function _showFeedback(btn, success, errMsg, allBtns) {
     success ? Localizer.t('popupFeedbackDone', undefined, 'Done') : Localizer.t('popupFeedbackFailed', undefined, 'Failed')
   );
   if (!success && errMsg) _setNote(Localizer.t('popupErrorPrefix', [errMsg], 'Error: $1'));
+  if (success) _announce(Localizer.t('popupFeedbackDone', undefined, 'Done'));
 
   setTimeout(() => {
     btn.classList.remove('pop-btn--success', 'pop-btn--error');
     _setPopBtnContent(btn, btn._origIcon, btn._origLabel);
     allBtns.forEach((b) => { b.disabled = false; });
+    _restoreFocus(btn, hadFocus);
   }, FEEDBACK_MS);
 }
 
@@ -278,7 +294,11 @@ function _showFeedback(btn, success, errMsg, allBtns) {
  */
 function _unavailableMessage(status, defaultMsg) {
   const reason = status && status.reason ? String(status.reason) : '';
-  if (/^error:|timeout|abort|\b401\b|\b403\b|network/i.test(reason)) {
+  // ID 未取得やページ切替は「無い」と断定せず、再読み込みを案内する
+  if (reason === 'no-ids' || reason === 'page-changed') {
+    return Localizer.t('popupStatusReloadPage', undefined, 'Reload the page and try again');
+  }
+  if(/^error:|timeout|abort|\b401\b|\b403\b|network/i.test(reason)) {
     return Localizer.t('popupUnavailableFetchFailed', undefined, 'Failed to fetch the information. Check that you are signed in, reload the page and try again.');
   }
   return defaultMsg;
@@ -346,10 +366,20 @@ function _isDevOpsPRPath(url) {
   return RE_DEVOPS_PR.test(url) || RE_DEVOPS_PR_LIST.test(url);
 }
 
+/**
+ * 権限の origin パターンを作る。Firefox の match pattern はポート番号を指定できない。
+ * ⚠️ 同期必須: src/service_worker.js の originPattern と同じ定義を保つ。
+ */
+function originPattern(url) {
+  const u = new URL(url);
+  return chrome.runtime.getURL('').startsWith('moz-extension:')
+    ? `https://${u.hostname}/*`
+    : `${u.origin}/*`;
+}
+
 async function _hasOriginPermission(url) {
   try {
-    const origin = new URL(url).origin + '/*';
-    return await chrome.permissions.contains({ origins: [origin] });
+    return await chrome.permissions.contains({ origins: [originPattern(url)] });
   } catch {
     return false;
   }
@@ -410,7 +440,8 @@ async function _handleNoContentScript(tab) {
   const url = tab.url;
 
   // カスタムドメイン Azure DevOps の可能性（URL パスベース）→ 許可フロー
-  if (_isDevOpsPRPath(url) && !RE_DEVOPS_HOST.test(url)) {
+  // 任意権限は https だけなので、それ以外では許可ボタンを出さない
+  if (url.startsWith('https:') && _isDevOpsPRPath(url) && !RE_DEVOPS_HOST.test(url)) {
     const granted = await _hasOriginPermission(url);
     if (granted) {
       _setInactive(Localizer.t('popupStatusVerifyingDevops', undefined, 'Verifying Azure DevOps…'));
@@ -463,7 +494,7 @@ function _showGrantFlow(tab, url) {
   grantBtn.onclick = async () => {
     grantBtn.disabled = true;
     grantBtn.textContent = Localizer.t('popupGrantRequesting', undefined, 'Requesting permission…');
-    const origin = new URL(url).origin + '/*';
+    const origin = originPattern(url);
     try {
       // chrome.permissions.request は user gesture (クリック) 内でのみ呼べる
       const permOk = await chrome.permissions.request({ origins: [origin] });

@@ -63,23 +63,16 @@ var SiteDetector = SiteDetector || (() => {
    * カスタムドメインでも URL パスと DOM シグナルの組み合わせで判定する。
    */
   function _isDevOpsPRByDom() {
-    const hasPRPath = _isDevOpsPRPath();
+    // 詳細判定は PR パスが必須（一覧・Files などでの誤検出を防止）
+    if (!_isDevOpsPRPath()) return false;
 
-    // 既知ドメインでは URL が PR ページパターンに一致しない場合、
-    // DOM 判定は不要（PR 一覧ページなどでの誤検出を防止）
-    if (_isDevOpsKnownHost() && !hasPRPath) {
-      return false;
-    }
-
-    // 2 つ以上のシグナルが一致すれば DevOps と判定
+    // URL パスを含めて 2 つ以上のシグナルが一致すれば DevOps と判定
     // 軽量なチェックから順に評価し、閾値に達したら早期 return
-    let count = 0;
+    let count = 1;
     const THRESHOLD = 2;
 
     // PR 詳細ページ固有コンテナ（最も信頼性が高い・軽量）
     if (document.querySelector('.repos-pr-details-page')) count++;
-    // URL パスパターン（DOM アクセスなし・最軽量）
-    if (hasPRPath) count++;
     if (count >= THRESHOLD) return true;
     // bolt UI フレームワークのヘッダー
     if (document.querySelector('[class*="bolt-header"]')) count++;
@@ -219,7 +212,7 @@ var SiteDetector = SiteDetector || (() => {
    */
   function detectList() {
     // GitHub: /pulls または /owner/repo/pulls
-    if (_isGitHubByHost() && /\/pulls\b/.test(location.pathname)) {
+    if (_isGitHubByHost() && /^\/(?:[^/]+\/[^/]+\/)?pulls(?:\/|$)/.test(location.pathname)) {
       return SiteType.GITHUB;
     }
 

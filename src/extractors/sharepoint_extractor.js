@@ -21,6 +21,9 @@ var SharePointExtractor = SharePointExtractor || (() => {
   let _capturedCandidates = [];
   let _candidateSequence = 0;
   const MAX_ID_CANDIDATES = 20;
+  /** 候補が追加・昇格されるたびに増える。解決中に候補が変わったかの判定に使う。 */
+  let _candidateRevision = 0;
+  const MAX_RESOLVE_RETRIES = 3;
 
   /** checkAvailability で実際にトランスクリプトを確認できた ID 組 */
   let _selectedIds = null;
@@ -51,9 +54,6 @@ var SharePointExtractor = SharePointExtractor || (() => {
       throw new Error(Localizer.t('errorVideoPageSwitched', undefined, 'The video page changed, so retrieval was stopped'));
     }
   }
-
-  // RfmdFetch.withTimeout と FETCH_TIMEOUT_MS は src/lib/fetch_utils.js の
-  // RfmdFetch.withTimeout / RfmdFetch.TIMEOUT_MS に集約済み。
 
   /** SharePoint Graph 形式の Drive ID フォーマット（b! で始まる url-safe base64-ish） */
   const DRIVE_ID_RE = /^b![a-zA-Z0-9_-]+$/;
@@ -143,6 +143,10 @@ var SharePointExtractor = SharePointExtractor || (() => {
             ? _capturedCandidates[existingIndex].sequence
             : ++_candidateSequence,
         };
+        if (existingIndex < 0 ||
+          (candidate.transcriptRelated && !_capturedCandidates[existingIndex].transcriptRelated)) {
+          _candidateRevision++;
+        }
         if (existingIndex >= 0) {
           candidate.transcriptRelated = candidate.transcriptRelated ||
             _capturedCandidates[existingIndex].transcriptRelated;
@@ -228,13 +232,21 @@ var SharePointExtractor = SharePointExtractor || (() => {
     if (!_isSharePointOrigin(url)) {
       throw new Error(Localizer.t('errorNonSharepointOrigin', undefined, 'Requests to origins other than SharePoint are not allowed'));
     }
-    const { response: res, json } = await RfmdFetch.withJson(url, {
-      credentials: 'include',
-      headers: { Accept: 'application/json' },
-    });
+    const failure = () => new Error(Localizer.t('popupUnavailableFetchFailed', undefined, 'Failed to fetch the information. Check that you are signed in, reload the page and try again.'));
+    let res;
+    let json;
+    try {
+      ({ response: res, json } = await RfmdFetch.withJson(url, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      }));
+    } catch (e) {
+      console.warn('[ReviewForMD][SP] メタデータ取得に失敗:', e?.message || e);
+      throw failure();
+    }
     if (!res.ok) {
-      try { await res.body?.cancel(); } catch { /* 接続解放 */ }
-      throw new Error(`metadata fetch failed: ${res.status}`);
+      console.warn(`[ReviewForMD][SP] メタデータ取得に失敗: HTTP ${res.status}`);
+      throw Object.assign(failure(), { status: res.status });
     }
     return json.media?.transcripts || [];
   }
@@ -247,35 +259,61 @@ var SharePointExtractor = SharePointExtractor || (() => {
     const candidates = _getIdCandidates();
     if (candidates.length === 0) return { reason: 'no-ids' };
 
-    let lastError = null;
-    let successfulRequest = false;
+    let failure = null;
+    let notFound = null;
+    let empty = false;
     for (const ids of candidates) {
       try {
         const transcripts = await _fetchTranscripts(ids.driveId, ids.fileId);
         _assertCurrentContext(context);
-        successfulRequest = true;
         if (transcripts.length > 0) return { ids, transcripts };
+        empty = true;
       } catch (e) {
         _assertCurrentContext(context);
-        lastError = e;
+        if (e?.status === 404) notFound = e;
+        else failure = e;
       }
     }
 
-    if (!successfulRequest && lastError) throw lastError;
+    // 404 以外の失敗がある間は「無し」と断定しない。404 だけなら失敗、空が混ざれば「無し」。
+    if (failure) throw failure;
+    if (!empty && notFound) throw notFound;
     return { reason: 'no-transcript' };
+  }
+
+  /**
+   * 解決中に候補が追加・昇格され、まだ見つかっていなければ解決をやり直す。
+   * latest が false の結果は、キャッシュや _selectedIds に残さない。
+   */
+  async function _resolveLatestTranscript(context) {
+    for (let retries = 0; ; retries++) {
+      const revision = _candidateRevision;
+      try {
+        const resolved = await _resolveTranscript(context);
+        const latest = revision === _candidateRevision;
+        if (resolved.ids || latest || retries >= MAX_RESOLVE_RETRIES) return { ...resolved, latest };
+      } catch (e) {
+        _assertCurrentContext(context);
+        if (revision === _candidateRevision || retries >= MAX_RESOLVE_RETRIES) throw e;
+      }
+    }
   }
 
   /**
    * temporaryDownloadUrl を VTT 取得用の streamContent URL に正規化する
    */
   function _normalizeStreamUrl(rawUrl) {
-    if (rawUrl.includes('/content')) {
-      return rawUrl.replace(/\/content(\?.*)?$/, '/streamContent?is=1&applymediaedits=false');
+    let url;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      return rawUrl;
     }
-    if (rawUrl.includes('/streamContent?')) {
-      return rawUrl.replace(/\/streamContent\?.*$/, '/streamContent?is=1&applymediaedits=false');
-    }
-    return rawUrl;
+    const suffix = /\/(content|streamContent)$/;
+    if (!suffix.test(url.pathname)) return rawUrl;
+    url.pathname = url.pathname.replace(suffix, '/streamContent');
+    url.search = '?is=1&applymediaedits=false';
+    return url.href;
   }
 
   /**
@@ -293,7 +331,10 @@ var SharePointExtractor = SharePointExtractor || (() => {
         // フォールスルー
       }
     }
-    // 通常形式: filename="xxx" または filename=xxx
+    // 引用符付き形式: 中の ' や ; はファイル名の一部。\" などのエスケープは外す。
+    const quoted = header.match(/filename="((?:\\.|[^"\\])*)"/i);
+    if (quoted && quoted[1]) return quoted[1].replace(/\\(.)/g, '$1');
+    // 通常形式: filename=xxx
     const m2 = header.match(/filename=["']?([^"';]+)["']?/i);
     if (m2 && m2[1]) return m2[1];
     return null;
@@ -318,21 +359,23 @@ var SharePointExtractor = SharePointExtractor || (() => {
     }
 
     try {
-      const resolved = await _resolveTranscript(context);
+      const resolved = await _resolveLatestTranscript(context);
       _assertCurrentContext(context);
       if (resolved.reason === 'no-ids') {
         // ID 未取得はキャッシュしない: fetch フック経由で後から ID が届いた場合に
         // MutationObserver の次回コールで再評価できるようにする。
         return { available: false, reason: 'no-ids' };
       }
-      _selectedIds = resolved.ids
-        ? { ...resolved.ids, pageUrl: context.pageUrl }
-        : null;
       const result = resolved.ids
         ? { available: true }
         : { available: false, reason: 'no-transcript' };
-      _availabilityCacheUrl = context.pageUrl;
-      _availabilityCache = result;
+      if (resolved.latest) {
+        _selectedIds = resolved.ids
+          ? { ...resolved.ids, pageUrl: context.pageUrl }
+          : null;
+        _availabilityCacheUrl = context.pageUrl;
+        _availabilityCache = result;
+      }
       return result;
     } catch (e) {
       if (!_isCurrentContext(context)) return { available: false, reason: 'page-changed' };
@@ -361,7 +404,7 @@ var SharePointExtractor = SharePointExtractor || (() => {
       transcripts = await _fetchTranscripts(ids.driveId, ids.fileId);
       _assertCurrentContext(context);
     } else {
-      const resolved = await _resolveTranscript(context);
+      const resolved = await _resolveLatestTranscript(context);
       _assertCurrentContext(context);
       if (resolved.reason === 'no-ids') {
         throw new Error(Localizer.t('errorDriveIdMissing', undefined, 'Drive ID / File ID not found'));
@@ -370,7 +413,7 @@ var SharePointExtractor = SharePointExtractor || (() => {
         throw new Error(Localizer.t('errorTranscriptNotFound', undefined, 'Transcript not found'));
       }
       ids = { ...resolved.ids, pageUrl: context.pageUrl };
-      _selectedIds = ids;
+      if (resolved.latest) _selectedIds = ids;
       transcripts = resolved.transcripts;
     }
     if (!ids) {
@@ -404,8 +447,6 @@ var SharePointExtractor = SharePointExtractor || (() => {
     });
     _assertCurrentContext(context);
     if (!res.ok) {
-      try { await res.body?.cancel(); } catch { /* 接続解放 */ }
-      _assertCurrentContext(context);
       const hint = (res.status === 401 || res.status === 403)
         ? Localizer.t('errorVttReloginHint', undefined, 'Sign in again and reload the page')
         : '';

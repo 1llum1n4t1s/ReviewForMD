@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "Download concluído"
   },
-  "listFeedbackCopyDone": {
-    "message": "Cópia concluída"
-  },
   "listFeedbackDownloadFailed": {
     "message": "Falha no download"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "Falha na cópia"
   },
   "teamsOverlayTitle": {
     "message": "Coletando o chat do Teams"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "Não foi possível extrair nenhuma mensagem (o layout do Teams pode ter mudado)."
   },
+  "teamsErrorInterrupted": {
+    "message": "A coleta parou antes de obter qualquer mensagem (foi interrompida, ou a tela do chat foi fechada ou redesenhada). Tente novamente."
+  },
   "teamsErrorCollect": {
     "message": "Ocorreu um erro durante a coleta: $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "O limite de tempo de coleta foi atingido, então o histórico do período selecionado está incompleto."
+  },
+  "teamsNoteScrollerLost": {
+    "message": "A tela do chat foi fechada ou redesenhada durante a coleta, então o histórico do período selecionado está incompleto."
   },
   "teamsNoteMessageLimit": {
     "message": "O limite de mensagens coletadas foi atingido, então o histórico do período selecionado está incompleto."

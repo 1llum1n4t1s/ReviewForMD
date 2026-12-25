@@ -2,9 +2,6 @@
  * GitHub プルリクエスト データ抽出モジュール
  */
 var GitHubExtractor = GitHubExtractor || (() => {
-  // RfmdFetch.withTimeout と FETCH_TIMEOUT_MS は src/lib/fetch_utils.js の
-  // RfmdFetch.withTimeout / RfmdFetch.TIMEOUT_MS に集約済み。
-
   /**
    * DOMParser 由来の URL に対して同一オリジンかどうかを判定する。
    * turbo-frame[src] や pagination form[action] に外部オリジンが混入した際に、
@@ -43,6 +40,16 @@ var GitHubExtractor = GitHubExtractor || (() => {
     return url.href;
   }
 
+  /** ログ出力用に URL を origin + pathname へ縮約する（クエリのトークンを残さない）。 */
+  function _redactUrl(url, baseUrl) {
+    try {
+      const u = new URL(url, baseUrl);
+      return u.origin + u.pathname;
+    } catch {
+      return '(invalid URL)';
+    }
+  }
+
   /**
    * PR タイトルを取得する
    * @param {Document|Element} [root=document] - 検索対象のルート要素
@@ -58,10 +65,13 @@ var GitHubExtractor = GitHubExtractor || (() => {
       '[data-testid="issue-title"]',
       'h1 bdi.markdown-title',
       '.gh-header-title .js-issue-title',
+      // React 版の見出し（クラス名の末尾はビルドごとに変わる）
+      'h1 [class*="markdownTitle"]',
     ];
     for (const sel of selectors) {
       const el = r.querySelector(sel);
-      if (el) return el.textContent.trim();
+      const text = el ? el.textContent.trim() : '';
+      if (text) return text;
     }
 
     // 最終フォールバック: h1 からタイトルテキストだけを取得
@@ -72,7 +82,11 @@ var GitHubExtractor = GitHubExtractor || (() => {
       if (cleaned) return cleaned;
     }
 
-    // document.title から取得（ライブ DOM のみ）
+    // PR ページの document.title から取得。題名自体に " by " が入ることがあるため後ろ側の区切りで切る。
+    const prTitle = (r.title || '').match(/^(.+) by \S+ · Pull Request #\d+/);
+    if (prTitle) return prTitle[1].trim();
+
+    // それ以外の document.title から取得（ライブ DOM のみ）
     if (!root || root === document) {
       const pageTitle = document.title;
       const ptMatch = pageTitle.match(/^(.+?)\s+by\s+/) ||
@@ -123,6 +137,20 @@ var GitHubExtractor = GitHubExtractor || (() => {
   }
 
   /**
+   * PR 本文の投稿者・日時を含むコメント情報を取得する
+   * @param {Document} [root=document]
+   * @returns {{ author?: string, timestamp?: string }}
+   */
+  function _getBodyMeta(root) {
+    const r = root || document;
+    const container =
+      r.querySelector('[id^="pullrequest-"]') ||
+      r.querySelector('.js-issue-body')?.closest('.timeline-comment');
+    // _parseCommentContainer は本文が空の場合 null を返すため、空オブジェクトへ退避する
+    return (container ? _parseCommentContainer(container) : null) || {};
+  }
+
+  /**
    * 全レビューコメントをスレッド単位で取得する
    * タイムラインコメントは1件=1スレッド、レビュースレッドは返信をまとめて1スレッド
    * @returns {Array<Array<{author:string, body:string, filePath?:string, timestamp?:string}>>}
@@ -169,9 +197,11 @@ var GitHubExtractor = GitHubExtractor || (() => {
    * 各 DOM スレッドコンテナ内のコメントを1つの配列にまとめ、out に追加する
    * @param {Array<Array>} out - スレッドの配列（各要素はコメントの配列）
    * @param {Document|Element} [root=document] - 検索対象のルート要素
+   * @returns {boolean} 1件も読めなかったスレッドや、読めない自動コメントがあれば true
    */
   function _extractReviewThreadsGrouped(out, root) {
     const r = root || document;
+    let unread = false;
     const threadEls = r.querySelectorAll(
       '.js-resolvable-timeline-thread-container'
     );
@@ -188,24 +218,83 @@ var GitHubExtractor = GitHubExtractor || (() => {
       // スレッド内の各コメントをグループ化
       const threadComments = [];
       const commentEls = threadEl.querySelectorAll(
-        '.review-comment, .timeline-comment'
+        `.review-comment, .timeline-comment, ${AUTOMATED_COMMENT}`
       );
       commentEls.forEach((el) => {
-        const comment = _parseCommentContainer(el);
+        const automated = el.matches(AUTOMATED_COMMENT);
+        // React が描画した中身を二重に数えない
+        if (!automated && el.closest(AUTOMATED_COMMENT)) return;
+        const comment = automated ? _parseAutomatedComment(el, threadEl) : _parseCommentContainer(el);
         if (comment) {
           // _parseCommentContainer でファイルパスが取れなかった場合、スレッドレベルのパスで補完
           if (!comment.filePath && filePath) {
             comment.filePath = filePath;
           }
           threadComments.push(comment);
+        } else if (automated) {
+          unread = true;
         }
       });
 
       // コメントが1件以上あるスレッドのみ追加
       if (threadComments.length > 0) {
         out.push(threadComments);
+      } else {
+        unread = true;
       }
     });
+    return unread;
+  }
+
+  /** Copilot などの自動レビューコメント。HTML には本文が無く、React 用の埋め込み JSON だけが届く。 */
+  const AUTOMATED_COMMENT = 'react-partial[partial-name="automated-review-comment"]';
+
+  /**
+   * 自動レビューコメントを埋め込み JSON から読む
+   * @param {Element} el - AUTOMATED_COMMENT に一致する要素
+   * @param {Element} thread - 親のスレッドコンテナ
+   * @returns {object|null} _parseCommentContainer と同じ形
+   */
+  function _parseAutomatedComment(el, thread) {
+    try {
+      const data = JSON.parse(
+        el.querySelector('script[data-target="react-partial.embeddedData"]').textContent
+      ).props.comment;
+      const automated = data.automatedComment || {};
+      const parts = [];
+      if (automated.title) {
+        const strong = document.createElement('strong');
+        strong.textContent = automated.title;
+        parts.push(MarkdownBuilder.htmlToMarkdown(strong));
+      }
+      const html = data.bodyHTML || automated.message || '';
+      if (html) parts.push(MarkdownBuilder.htmlToMarkdown(new DOMParser().parseFromString(html, 'text/html').body));
+
+      for (const entry of automated.suggestion?.diffEntries || []) {
+        const lines = (entry.diffLines || []).map(({ type, text }) => {
+          if (type === 'HUNK') return text || '';
+          return (type === 'ADDITION' ? '+' : type === 'DELETION' ? '-' : ' ') + (text || '');
+        });
+        parts.push(MarkdownBuilder.formatSuggestion(lines, entry.path).trim());
+      }
+
+      const body = parts.filter(Boolean).join('\n\n');
+      if (!body) return null;
+      const result = {
+        author: data.author?.login || '(unknown)',
+        body,
+        timestamp: data.publishedAt || data.createdAt || '',
+        diffContext: _extractDiffContext(thread),
+      };
+      const filePath = thread.children[0]?.querySelector('a[href*="#diff-"]')?.textContent.trim();
+      if (filePath) result.filePath = filePath;
+      if (data.databaseId) result.sourceId = `r${data.databaseId}`;
+      return result;
+    } catch (e) {
+      // JSON の形が変わっても保存全体は止めず、呼び出し元で警告を付ける
+      console.warn('[ReviewForMD] 自動レビューコメントを読めませんでした:', e);
+      return null;
+    }
   }
 
   /**
@@ -221,7 +310,10 @@ var GitHubExtractor = GitHubExtractor || (() => {
     const author = (authorEl ? authorEl.textContent.trim() : '') || '(unknown)';
 
     // タイムスタンプ
-    const timeEl = container.querySelector('relative-time');
+    // レビュー本文の日時は、本文の枠の外にある同じ ID のリンク側に付く
+    const timeEl = container.querySelector('relative-time') || (container.id
+      ? container.closest('.js-timeline-item')?.querySelector(`#${CSS.escape(container.id)}-permalink relative-time`)
+      : null);
     const timestamp = timeEl
       ? timeEl.getAttribute('datetime') || timeEl.textContent.trim()
       : '';
@@ -243,9 +335,10 @@ var GitHubExtractor = GitHubExtractor || (() => {
       ? filePathEl.getAttribute('data-path') || ''
       : '';
 
-    // 新 UI: summary 内の a タグからファイルパスを取得
+    // 新 UI: summary（または見出し行）の a タグからファイルパスを取得
     if (!filePath && thread) {
-      const summaryLink = thread.querySelector('summary a');
+      const summaryLink = thread.querySelector('summary a') ||
+        thread.children[0]?.querySelector('a[href*="#diff-"]');
       if (summaryLink) filePath = summaryLink.textContent.trim();
     }
 
@@ -255,6 +348,9 @@ var GitHubExtractor = GitHubExtractor || (() => {
     // filePath が空文字の場合はプロパティ自体を含めない（undefined 漏れ防止）
     const result = { author, body, timestamp, diffContext };
     if (filePath) result.filePath = filePath;
+    // Conversation は discussion_r123、Files changed は r123 という id になる
+    const sourceId = (container.id || '').match(/^(?:discussion_)?(r\d+|issuecomment-\d+|pullrequestreview-\d+)$/)?.[1];
+    if (sourceId) result.sourceId = sourceId;
     return result;
   }
 
@@ -269,14 +365,17 @@ var GitHubExtractor = GitHubExtractor || (() => {
     if (!contentDiv) return undefined;
 
     // "Comment on lines +XX to +YY" テキスト
-    const lineHeaderEl = contentDiv.querySelector('.f6.py-2');
+    // ファイル全体へのコメントには差分が無いので、本文中の修正案や埋め込みコードを差分と取り違えない
+    const outsideBody = (selector) => Array.from(contentDiv.querySelectorAll(selector))
+      .find((el) => !el.closest('.markdown-body'));
+    const lineHeaderEl = outsideBody('.f6.py-2');
     let lineRange = '';
     if (lineHeaderEl) {
       lineRange = lineHeaderEl.textContent.trim().replace(/\s+/g, ' ');
     }
 
     // diff テーブル
-    const table = contentDiv.querySelector('.blob-wrapper table');
+    const table = outsideBody('.blob-wrapper table');
     if (!table) return undefined;
 
     const diffLines = [];
@@ -291,9 +390,12 @@ var GitHubExtractor = GitHubExtractor || (() => {
       const isDeletion = codeCell.classList.contains('blob-code-deletion');
       const prefix = isAddition ? '+' : isDeletion ? '-' : ' ';
       const lineNum = newNum || oldNum;
-      // blob-code-inner からコードテキストを取得（余分な空白を回避）
-      const innerEl = codeCell.querySelector('.blob-code-inner');
-      const code = (innerEl || codeCell).textContent.trim();
+      // blob-code-inner は字下げがコードの一部なので末尾だけ除く。
+      // 無い場合のセル全体は HTML の整形空白を含むため両端を除く。
+      const innerEl = codeCell.classList.contains('blob-code-inner')
+        ? codeCell
+        : codeCell.querySelector('.blob-code-inner');
+      const code = innerEl ? innerEl.textContent.trimEnd() : codeCell.textContent.trim();
 
       diffLines.push({ prefix, lineNum, code });
     });
@@ -324,15 +426,6 @@ var GitHubExtractor = GitHubExtractor || (() => {
     }
 
     return false;
-  }
-
-  /**
-   * 指定コメントコンテナから単一コメントデータを取得
-   * @param {Element} container
-   * @returns {{ author: string, body: string, filePath?: string, timestamp?: string }}
-   */
-  function extractSingleComment(container) {
-    return _parseCommentContainer(container);
   }
 
   /**
@@ -400,74 +493,93 @@ var GitHubExtractor = GitHubExtractor || (() => {
     // 折りたたまれた会話を展開してから抽出
     await _loadHiddenConversations(assertCurrentPage);
     assertCurrentPage();
-    const title = `${getTitle()} ${getPRNumber()}`;
     const body = getBody();
 
-    // PR 本文の著者・日時を取得
-    const prBodyContainer =
-      document.querySelector('[id^="pullrequest-"]') ||
-      document.querySelector('.js-issue-body')?.closest('.timeline-comment');
-    // _parseCommentContainer は本文が空の場合 null を返すため、null 合体で安全にフォールバック
-    const bodyMeta = (prBodyContainer ? _parseCommentContainer(prBodyContainer) : null) || {};
+    const bodyMeta = _getBodyMeta();
 
     const domThreads = getComments();
 
-    // HTML fetch で DOM に表示されていないレビュースレッドを補完
-    const fetchedThreads = await _fetchAndExtractComments();
+    // HTML fetch で、サブタブの DOM に無い本文や表示されていないレビュースレッドを補完
+    let fetched = null;
+    try {
+      fetched = await _fetchConversation(_normalizePrConversationUrl(pageUrl, pageUrl));
+    } catch (e) {
+      console.warn('[ReviewForMD] HTML fetch による補完取得に失敗:', e);
+    }
     assertCurrentPage();
 
     // DOM スレッドを優先し、fetch で追加取得したスレッドをマージして重複除去
-    const threads = fetchedThreads.length > 0
-      ? MarkdownBuilder.deduplicateThreads([...domThreads, ...fetchedThreads])
+    const threads = fetched && fetched.threads.length > 0
+      ? MarkdownBuilder.deduplicateThreads([...domThreads, ...fetched.threads])
       : domThreads;
 
-    if (fetchedThreads.length > 0) {
-      const added = threads.length - domThreads.length;
-      if (added > 0) {
-        console.log(`[ReviewForMD] HTML fetch により ${added} 件のスレッドを補完しました`);
-      }
+    const added = threads.length - domThreads.length;
+    if (added > 0) {
+      console.log(`[ReviewForMD] HTML fetch により ${added} 件のスレッドを補完しました`);
+    }
+
+    const mergedBody = body || fetched?.body || '';
+
+    // 404 や未ログインの画面を成功として保存しない。document.title 由来の題名は判定に使わない。
+    if (
+      !getTitle(document.documentElement) && !fetched?.title &&
+      !mergedBody && threads.length === 0 &&
+      !new RegExp(`Pull Request ${getPRNumber()}(?!\\d)`).test(document.title)
+    ) {
+      throw new Error(Localizer.t('errorGithubPageUnavailable', undefined, 'Could not load the GitHub PR page. Check that you are signed in.'));
     }
 
     return MarkdownBuilder.buildFullMarkdown({
-      title,
-      body,
-      bodyAuthor: bodyMeta.author || '',
-      bodyTimestamp: bodyMeta.timestamp || '',
+      title: `${getTitle() || fetched?.title || ''} ${getPRNumber()}`,
+      body: _withIncompleteNote(mergedBody, !fetched || fetched.incomplete),
+      bodyAuthor: bodyMeta.author || fetched?.bodyMeta.author || '',
+      bodyTimestamp: bodyMeta.timestamp || fetched?.bodyMeta.timestamp || '',
       threads,
     });
   }
 
+  /** 取得漏れの可能性がある場合に本文の末尾へ付ける警告 */
+  function _withIncompleteNote(body, incomplete) {
+    if (!incomplete) return body;
+    // l10n-ignore: 生成する Markdown に付与する警告文（生成物の文言は今回の対象外）
+    const note = '> ⚠️ 本文やレビューコメントの一部を取得できていない可能性があります。PR ページで内容を確認してください。';
+    return body ? `${body}\n\n${note}` : note;
+  }
+
   /**
-   * 現在の PR ページを fetch して DOMParser でパースし、コメントスレッドを抽出する。
-   * ライブ DOM で取得できなかったレビュースレッド（折りたたみ・未ロード状態）を補完するために使用。
-   * DevOps の fetchViaApi() に相当する HTML ベースのフォールバック。
-   * @returns {Promise<Array<Array>>} スレッド配列（失敗時は空配列）
+   * Conversation ページの HTML を取得・解析し、隠れた会話も読み込んで抽出する。
+   * @param {string} conversationUrl - 正規化済みの Conversation URL
+   * @returns {Promise<{title: string, body: string, bodyMeta: object, threads: Array<Array>, incomplete: boolean}>}
    */
-  async function _fetchAndExtractComments() {
-    try {
-      const prUrl = _normalizePrConversationUrl(location.href, location.href);
-      let { response: res, text: html } = await RfmdFetch.withText(
-        prUrl,
-        { credentials: 'include' }
-      );
-      if (!res.ok) {
-        try { await res.body?.cancel(); } catch { /* 接続解放 */ }
-        console.warn(`[ReviewForMD] HTML fetch 失敗: HTTP ${res.status}`);
-        return [];
-      }
-      // 大規模 PR (500 コメント超) では HTML が数 MB になる。await をまたぐと
-      // V8 の逃げ最適化が効かず GC されにくいので、パース後に明示的に参照を切る。
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      html = null;
+  async function _fetchConversation(conversationUrl) {
+    let { response: res, text: html } = await RfmdFetch.withText(
+      conversationUrl,
+      { credentials: 'include' }
+    );
+    if (!res.ok) throw new Error(`GitHub PR fetch failed: HTTP ${res.status}`);
 
-      // hidden conversations（turbo-frame）の追加読み込み
-      await _fetchHiddenConversations(doc, prUrl);
+    // 大規模 PR (500 コメント超) では HTML が数 MB になる。await をまたぐと
+    // V8 の逃げ最適化が効かず GC されにくいので、パース後に明示的に参照を切る。
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    html = null;
 
-      return _extractCommentsFromDoc(doc);
-    } catch (e) {
-      console.warn('[ReviewForMD] HTML fetch による補完取得に失敗:', e);
-      return [];
+    // 題名の無い 200 応答はログイン画面や soft 404 とみなし、取得成功として扱わない。
+    const title = getTitle(doc);
+    if (!title) {
+      throw new Error(Localizer.t('errorGithubPageUnavailable', undefined, 'Could not load the GitHub PR page. Check that you are signed in.'));
     }
+
+    // hidden conversations（turbo-frame）の追加読み込み
+    const incomplete = await _fetchHiddenConversations(doc, conversationUrl);
+
+    const { threads, unread } = _extractCommentsFromDoc(doc);
+    return {
+      title,
+      body: getBody(doc),
+      bodyMeta: _getBodyMeta(doc),
+      threads,
+      incomplete: incomplete || unread,
+    };
   }
 
   /**
@@ -482,38 +594,17 @@ var GitHubExtractor = GitHubExtractor || (() => {
       throw new Error(Localizer.t('errorCrossOriginPrUrl', [String(prUrl)], 'Cross-origin PR URLs are not supported: $1'));
     }
     const normalizedPrUrl = _normalizePrConversationUrl(prUrl, location.href);
-    let { response: res, text: html } = await RfmdFetch.withText(
-      normalizedPrUrl,
-      { credentials: 'include' }
-    );
-    if (!res.ok) throw new Error(`GitHub PR fetch failed: HTTP ${res.status}`);
-
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-    html = null; // 大きな HTML 文字列の保持を早めに切る
-
-    // DOMParser 生成 document では getTitle() が PR 固有セレクタだけを使う。
-    // タイトルが無い 200 応答はログイン画面や soft 404 とみなし、成功ファイルを作らない。
-    const title = getTitle(doc);
-    if (!title) {
-      throw new Error(Localizer.t('errorGithubPageUnavailable', undefined, 'Could not load the GitHub PR page. Check that you are signed in.'));
-    }
-
-    // hidden conversations（turbo-frame）の追加読み込み
-    await _fetchHiddenConversations(doc, normalizedPrUrl);
+    const { title, body, bodyMeta, threads, incomplete } =
+      await _fetchConversation(normalizedPrUrl);
 
     const prNum = (normalizedPrUrl.match(/\/pull\/(\d+)/) || [])[1] || '';
-
-    // 本文抽出（getBody に DOMParser 生成 doc を渡して共通処理）
-    const body = getBody(doc);
-
-    // コメント抽出（パース済みドキュメントから）
-    const threads = _extractCommentsFromDoc(doc);
 
     const fullTitle = prNum ? `${title} #${prNum}` : title;
     const markdown = MarkdownBuilder.buildFullMarkdown({
       title: fullTitle.trim(),
-      body,
+      body: _withIncompleteNote(body, incomplete),
+      bodyAuthor: bodyMeta.author,
+      bodyTimestamp: bodyMeta.timestamp,
       threads,
     });
 
@@ -525,14 +616,24 @@ var GitHubExtractor = GitHubExtractor || (() => {
    * 追加 fetch して hidden conversations を doc に挿入する
    * @param {Document} doc - パース済みドキュメント
    * @param {string} baseUrl - 元の PR URL（相対 URL 解決用）
+   * @returns {Promise<boolean>} 取得できなかった会話が残る可能性があれば true
    */
   async function _fetchHiddenConversations(doc, baseUrl) {
-    // _loadHiddenConversations（ライブ DOM 版）と同じ 5 ラウンドに統一。
-    // 旧来の 20 ラウンドは 1 ラウンドに失敗 URL が混在すると最大 20 RTT になり UX 劣化。
-    const MAX_ROUNDS = 5;
+    // 失敗した要素は doc から除くので、同じ URL を繰り返し取得することはない。
+    const MAX_ROUNDS = 20;
+    const CONCURRENCY = 6; // 解決済みスレッドが多い PR で 429 を招かないための上限
+    const deadline = Date.now() + 60000; // 応答が遅い PR で待ち続けないための全体の上限
+    let incomplete = false;
 
-    for (let round = 0; round < MAX_ROUNDS; round++) {
-      // turbo-frame の src 属性、または pagination form の action 属性から URL を収集
+    // 解決済み・古い差分のスレッドは枠だけが届き、中身は別 URL から遅延読み込みされる
+    const requestedThreads = new Set();
+    const deferredThreads = () => Array.from(doc.querySelectorAll(
+      '.js-resolvable-timeline-thread-container[data-deferred-content-url], ' +
+      '.js-resolvable-timeline-thread-container[data-deferred-details-content-url]'
+    )).filter((thread) => !thread.querySelector(`.review-comment, .timeline-comment, ${AUTOMATED_COMMENT}`));
+
+    // turbo-frame の src 属性、または pagination form の action 属性から URL を収集
+    const collectPending = () => {
       const frameSrcs = [];
 
       // turbo-frame[src] — GitHub がまだ読み込んでいない hidden items
@@ -546,22 +647,43 @@ var GitHubExtractor = GitHubExtractor || (() => {
       doc.querySelectorAll('.ajax-pagination-btn').forEach((btn) => {
         const form = btn.closest('form');
         const action = form ? form.getAttribute('action') : null;
-        if (action) frameSrcs.push({ url: action, el: form });
+        // 1 つの form に「N hidden items」「Load more…」の 2 ボタンがある
+        if (action && !frameSrcs.some((f) => f.el === form)) frameSrcs.push({ url: action, el: form });
       });
 
+      deferredThreads().forEach((thread) => {
+        if (requestedThreads.has(thread)) return;
+        const url = thread.getAttribute('data-deferred-content-url') ||
+          thread.getAttribute('data-deferred-details-content-url');
+        // 差し替えるのは読み込み中の仮表示だけ。枠（ファイル名の見出し）は残す。
+        const placeholder = thread.querySelector('include-fragment');
+        if (url && placeholder) frameSrcs.push({ url, el: placeholder, thread });
+      });
+      return frameSrcs;
+    };
+
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      const frameSrcs = collectPending();
       if (frameSrcs.length === 0) break;
 
       console.log(`[ReviewForMD] fetch: ${frameSrcs.length} 個の hidden conversations を取得 (round ${round + 1})`);
 
+      frameSrcs.forEach(({ thread }) => { if (thread) requestedThreads.add(thread); });
+
       // 各 frame/pagination を並列 fetch して高速化
-      const results = await Promise.all(
-        frameSrcs.map(async ({ url, el }) => {
+      const results = [];
+      for (let i = 0; i < frameSrcs.length; i += CONCURRENCY) {
+        if (Date.now() > deadline) {
+          results.push(...frameSrcs.slice(i).map(({ el }) => ({ el, skip: true })));
+          break;
+        }
+        results.push(...await Promise.all(frameSrcs.slice(i, i + CONCURRENCY).map(async ({ url, el }) => {
           try {
             const absUrl = new URL(url, baseUrl).href;
             // セキュリティ: DOMParser 経由で取り込まれた任意 URL を credentials:'include' で
             // そのまま叩くと cookie 外部送信の経路になる。必ず baseUrl と同一オリジンに限定。
             if (!_isSameOrigin(absUrl, baseUrl)) {
-              console.warn('[ReviewForMD] クロスオリジン fetch をスキップ:', absUrl);
+              console.warn('[ReviewForMD] クロスオリジン fetch をスキップ:', _redactUrl(absUrl));
               return { el, skip: true };
             }
             let { response: resp, text: fragmentHtml } = await RfmdFetch.withText(
@@ -573,11 +695,11 @@ var GitHubExtractor = GitHubExtractor || (() => {
             fragmentHtml = null; // GC 促進: DOMParser.parseFromString() 前に文字列参照を解放
             return result;
           } catch (e) {
-            console.warn(`[ReviewForMD] hidden conversation の取得に失敗: ${url}`, e);
+            console.warn(`[ReviewForMD] hidden conversation の取得に失敗: ${_redactUrl(url, baseUrl)}`, e);
             return { el, skip: true };
           }
-        })
-      );
+        })));
+      }
 
       // 取得した HTML フラグメントを元の doc に挿入
       for (const r of results) {
@@ -585,6 +707,7 @@ var GitHubExtractor = GitHubExtractor || (() => {
         // 失敗・スキップした el も doc から取り除いて、次ラウンドでの再収集を防ぐ。
         // （放置すると 429 Too Many Requests 時に同一 URL が最大 ROUND 数回 fetch される）
         if (r.skip) {
+          incomplete = true;
           try { r.el.remove(); } catch { /* 既に外れている等 */ }
           continue;
         }
@@ -608,6 +731,7 @@ var GitHubExtractor = GitHubExtractor || (() => {
             console.warn('[ReviewForMD] turbo-frame レスポンスがフルHTMLのためスキップ');
             // スキップ時も el を取り除いて再収集を防ぐ
             try { r.el.remove(); } catch {}
+            incomplete = true;
             continue;
           }
           content = fragmentDoc.body;
@@ -625,6 +749,9 @@ var GitHubExtractor = GitHubExtractor || (() => {
         }
       }
     }
+
+    // 中身を取れなかったスレッドの枠が残っていれば、取得漏れとして扱う
+    return incomplete || deferredThreads().length > 0 || collectPending().length > 0;
   }
 
   /**
@@ -636,8 +763,8 @@ var GitHubExtractor = GitHubExtractor || (() => {
     const timelineComments = [];
     _extractTimelineComments(timelineComments, doc);
     timelineComments.forEach((c) => threads.push([c]));
-    _extractReviewThreadsGrouped(threads, doc);
-    return MarkdownBuilder.deduplicateThreads(threads);
+    const unread = _extractReviewThreadsGrouped(threads, doc);
+    return { threads: MarkdownBuilder.deduplicateThreads(threads), unread };
   }
 
   return { getTitle, getPRNumber, getBody, getComments, extractAll, extractByPrUrl };

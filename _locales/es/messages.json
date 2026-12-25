@@ -192,14 +192,8 @@
   "listFeedbackDownloadDone": {
     "message": "Descarga completada"
   },
-  "listFeedbackCopyDone": {
-    "message": "Copia completada"
-  },
   "listFeedbackDownloadFailed": {
     "message": "Error al descargar"
-  },
-  "listFeedbackCopyFailed": {
-    "message": "Error al copiar"
   },
   "teamsOverlayTitle": {
     "message": "Recopilando el chat de Teams"
@@ -283,6 +277,9 @@
   "teamsErrorNoMessages": {
     "message": "No se pudo extraer ningún mensaje (es posible que haya cambiado el diseño de Teams)."
   },
+  "teamsErrorInterrupted": {
+    "message": "La recopilación se detuvo antes de obtener ningún mensaje (se detuvo manualmente, o la vista del chat se cerró o se volvió a dibujar). Inténtelo de nuevo."
+  },
   "teamsErrorCollect": {
     "message": "Se produjo un error durante la recopilación: $ERROR$",
     "placeholders": {
@@ -293,6 +290,9 @@
   },
   "teamsNoteTimeLimit": {
     "message": "Se alcanzó el límite de tiempo de recopilación, por lo que el historial del período seleccionado es solo parcial."
+  },
+  "teamsNoteScrollerLost": {
+    "message": "La vista del chat se cerró o se volvió a dibujar durante la recopilación, por lo que el historial del período seleccionado es solo parcial."
   },
   "teamsNoteMessageLimit": {
     "message": "Se alcanzó el límite de mensajes recopilados, por lo que el historial del período seleccionado es solo parcial."

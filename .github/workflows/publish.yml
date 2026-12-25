@@ -80,11 +80,11 @@ jobs:
 
       # ZIP 作成・R2 保存・ストア提出より前に本体の検証を通す。失敗したら公開しない。
       # dependency-validation.yml と同じ検証。
+      # 失敗は例外で止まる。外部コマンドを呼ばないので $LASTEXITCODE は未設定で、判定に使わない。
       - name: R2 転送プロトコルをオフライン検証
         shell: pwsh
         run: |
           & (Join-Path $env:GITHUB_WORKSPACE 'tests/R2Transfer/Run.ps1') -WorkRoot (Join-Path $env:RUNNER_TEMP 'r2-transfer-check')
-          if ($LASTEXITCODE -ne 0) { throw 'R2 transfer tests failed' }
       - name: AMO listing metadata を検証
         run: bun test ./scripts/New-AmoMetadata.test.mjs
       - name: src と scripts の構文を検証

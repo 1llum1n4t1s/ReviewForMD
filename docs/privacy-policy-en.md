@@ -1,6 +1,6 @@
 # Privacy Policy — いろいろMDコピー (Review For MD)
 
-**Last Updated: November 18, 2026**
+**Last Updated: December 25, 2026**
 
 ## Overview
 
@@ -14,7 +14,7 @@ This Extension is designed with maximum respect for user privacy.
 
 ## Information We Collect
 
-**Except for a contact form you submit yourself, this Extension does not collect, transmit, or store any personal information.**
+**This Extension handles personal information only when you use the contact form yourself. Nothing is sent externally until you perform a send action; a draft of what you type is kept temporarily on your device (see "Data Storage").**
 
 Specifically:
 
@@ -46,7 +46,7 @@ Used by the popup's "Copy" action to write the formatted Markdown / VTT text to 
 
 ### storage
 
-Used to save the display language chosen in the popup (one of 9 languages) and its display dictionary in the browser (chrome.storage.local). The data stays on the device and is never sent externally. The content of PRs or chats that you download or copy is not stored.
+Used to save the display language chosen in the popup (one of 9 languages) and its display dictionary in the browser (chrome.storage.local). The data stays on the device and is never sent externally. The content of PRs or chats that you download or copy is not stored. A draft of an unsent contact form is kept temporarily in chrome.storage.session (see "Data Storage").
 
 ### host_permissions
 
@@ -81,10 +81,12 @@ Data accessed by this Extension (PR titles, body, review comments, SharePoint St
 The Extension does not persist PR content, transcripts, or chat messages taken from pages:
 
 - PR content, transcripts, and chat messages are not saved to localStorage
-- That content is not saved to IndexedDB or chrome.storage either (chrome.storage.local holds only the display language chosen in the popup and its display dictionary)
+- That content is not saved to IndexedDB or chrome.storage either (chrome.storage.local holds only the display language chosen in the popup and its display dictionary, and chrome.storage.session holds only the contact form draft)
 - No external server storage (only what you submit through the contact form is stored by Kagayoi Support so it can be answered)
 
 As an exception, the contact authentication session (the access token, email address, and expiry returned by Kagayoi Support) is saved in the extension's `localStorage`, but only if you use the contact form. It stops working once it expires or the extension is removed, and the verification code itself is never stored.
+
+While you fill in the contact form, a draft (name, email address, category, subject, message, the email address being verified or already verified, the time the verification code was requested, and an identifier that prevents duplicate submission) is kept temporarily in the extension's `chrome.storage.session` so you can resume after closing it. The draft does not include the verification code or access token, is not synchronized to other devices, and is not sent anywhere until you perform a send action. It is removed when the inquiry is sent successfully, when you clear all input, when a verified session of another account is detected, when the browser closes, or when the extension is reloaded or updated.
 
 However, when the user clicks the "Download as MD" or "Download VTT" button, the browser's native download mechanism saves a `.md` / `.vtt` file to the user's own Downloads folder. This is an explicit user-initiated save, and the Extension does not access the file after it is saved.
 

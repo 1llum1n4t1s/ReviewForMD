@@ -62,7 +62,7 @@ content scriptがGitHub / DevOpsの各行へ小型ボタンを注入し、対象
 
 ### お問い合わせ
 
-popupの共通Web Componentが、メール確認コードによる認証後に問い合わせをKagayoi Supportへ送信します。認証済みセッションのアクセストークン、メールアドレス、有効期限は、フォームで認証した場合だけ拡張機能の `sessionStorage` に保存します。共通部品にはlocal保存の選択肢もありますが、この拡張のフッターはstorage属性を指定せず、既定のsession保存を使います。
+popupの共通Web Componentが、メール確認コードによる認証後に問い合わせをKagayoi Supportへ送信します。認証済みセッションのアクセストークン、メールアドレス、有効期限は、フォームで認証した場合だけ拡張機能の `localStorage` に保存します（共通フッターが `storage="local"` を指定します）。入力中の下書きは、確認コードとアクセストークンを除いて `chrome.storage.session` に一時保存します。
 
 問い合わせUIの実装正本は `@kagayoi/support-extension` パッケージです。拡張機能のMV3配布物がリモートJavaScriptへ依存しないよう、JSとCSSを同じパッケージ版の配布時コピーとして `src/shared/` へ同期し、ZIPへ同梱します。同期コマンドは [AGENTS.md](AGENTS.md#commands) を参照してください。
 

@@ -1,0 +1,3 @@
+This extension handles personal information only when you use the contact form. PR content, transcripts and chat messages are never sent to any server.
+
+Full policy: https://github.com/1llum1n4t1s/ReviewForMD/blob/main/docs/privacy-policy-en.md

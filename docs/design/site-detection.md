@@ -1,0 +1,13 @@
+# サイト判定とSPA遷移
+
+設計の全体像は [DESIGN.md](../../DESIGN.md) を参照してください。
+
+各サイトはmanifestの5つのcontent scriptエントリで独立して読み込まれます。スクリプトはES modulesではなく、IIFEの公開グローバルを読み込み順で共有します。共有fetchはGitHub・DevOps・SharePointが使用し、CodeCommitとTeamsはDOMだけを取得元にします。`RfmdFetch` は本文消費まで（再試行を含めた全体で）30秒のタイムアウトを保ち、GETの429・503・ネットワークエラーは400ms後に1回だけ再試行します。
+
+GitHubはホストとPRパス、DevOpsの既知ホストは大文字小文字を区別しないPRパスで判定します。カスタムドメインDevOpsの詳細判定はPRパスを必須としてDOMシグナル1つ以上、一覧は一覧パスとDOMシグナル1つです。注入許可の `verifyAzureDevOpsInTab` はオンプレ環境の検出漏れを避けるためシグナル1つを採用します。service workerとpopupは別コンテキストであるため同一定義を持ち、同期方法は [実装の制約](../agents/code-constraints.md#読み込みサイト判定) に記載します。
+
+CodeCommitはAWSコンソールホストとPR詳細パス、SharePointはSharePointホストと `stream.aspx`、TeamsはTeamsホストとメッセージDOMで判定します。CodeCommitのCloudscapeとTeamsのDOMは変化しやすいため、セレクタは各Extractorの `SELECTORS` に集約します。CodeCommit本文・コメントはbest-effortで、両方空の場合は警告を出しつつタイトルを出力します。
+
+ナビゲーション検出はservice worker通知、History APIフック、popstate、GitHubのturbo:load、hashchangeの5経路です。service workerの間引きは履歴イベントだけに適用し、読み込み完了では必ず注入を試みます。再初期化は300msでまとめますが、Teamsの収集の破棄だけは通知を受けた時点で同期的に行います。一覧だけのMutationObserverは400msでまとめます。Teamsはservice workerの対象ではなく、content scriptで遷移を処理します。cleanupは一覧ボタンのタイマー・DOM、SharePoint候補・キャッシュ、Teams収集・オーバーレイを片付けます。
+
+静的注入に失敗した場合のフォールバックは既知DevOpsとCodeCommitだけです。カスタムドメインはpopupで対象originへの任意権限を要求し、DevOpsシグナルを検証してからservice workerへ注入を依頼します。検証するのはDevOpsのPR詳細・一覧のパスだけです。Firefoxの一致パターンはポートに対応しないため、権限のoriginはFirefoxだけポートを除いて作ります（`originPattern` はservice workerとpopupが同じ定義を持ちます）。GitHub・SharePoint・Teamsへ別Extractorを動的注入しないのは、初期化済みフラグが正規の静的注入を妨げるのを防ぐためです。
